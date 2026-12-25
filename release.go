@@ -367,6 +367,10 @@ func update(ctx context.Context, tmp string, m *module, version string, dependen
 	return nil
 }
 
+// downloads keeps go commands that fetch modules apart: for versions that are
+// not tagged, two at once can break each other's git repository in the cache.
+var downloads sync.Mutex
+
 func updateOne(ctx context.Context, dir string, m *module, version string, d dependent) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -377,23 +381,9 @@ func updateOne(ctx context.Context, dir string, m *module, version string, d dep
 	if err := checkout(ctx, d.repo, dir); err != nil {
 		return err
 	}
-	for _, user := range d.modules {
-		if _, err := output(ctx, user.in(dir), "go", "get", m.path+"@"+version); err != nil {
-			return err
-		}
-	}
-	// Modules that replace a neighbor by its directory, as integration tests
-	// do, take over its new requirements.
-	changed := slices.Clone(d.modules)
-	for _, other := range d.repo.modules {
-		if other.local && !slices.Contains(changed, other) {
-			changed = append(changed, other)
-		}
-	}
-	for _, c := range changed {
-		if _, err := output(ctx, c.in(dir), "go", "mod", "tidy"); err != nil {
-			return err
-		}
+	changed, err := require(ctx, dir, m, version, d)
+	if err != nil {
+		return err
 	}
 	if err := verify(ctx, dir, changed); err != nil {
 		return err
@@ -412,6 +402,32 @@ func updateOne(ctx context.Context, dir string, m *module, version string, d dep
 	if _, err := output(ctx, dir, "git", "commit", "--quiet", "-m", "Require "+m.name()+" "+version); err != nil {
 		return err
 	}
-	_, err := output(ctx, dir, "git", "push", "--quiet", "origin", "HEAD:refs/heads/main")
+	_, err = output(ctx, dir, "git", "push", "--quiet", "origin", "HEAD:refs/heads/main")
 	return err
+}
+
+// require moves the modules of a checkout to the version, and returns those
+// whose go.mod or go.sum may have changed.
+func require(ctx context.Context, dir string, m *module, version string, d dependent) ([]*module, error) {
+	downloads.Lock()
+	defer downloads.Unlock()
+	for _, user := range d.modules {
+		if _, err := output(ctx, user.in(dir), "go", "get", m.path+"@"+version); err != nil {
+			return nil, err
+		}
+	}
+	// Modules that replace a neighbor by its directory, as integration tests
+	// do, take over its new requirements.
+	changed := slices.Clone(d.modules)
+	for _, other := range d.repo.modules {
+		if other.local && !slices.Contains(changed, other) {
+			changed = append(changed, other)
+		}
+	}
+	for _, c := range changed {
+		if _, err := output(ctx, c.in(dir), "go", "mod", "tidy"); err != nil {
+			return nil, err
+		}
+	}
+	return changed, nil
 }
