@@ -4,10 +4,10 @@ COVER_MIN ?= 85
 export GOWORK := off
 
 .DEFAULT_GOAL := help
-.PHONY: help fmt fmt-check tidy vet fix test cover check install clean
+.PHONY: help fmt fmt-check tidy vet fix test integration cover check install clean
 
 help: ## List targets
-	@awk 'BEGIN { FS = ":.*## " } /^[a-z-]+:.*## / { printf "  %-10s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
+	@awk 'BEGIN { FS = ":.*## " } /^[a-z-]+:.*## / { printf "  %-12s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
 
 fmt: ## Format Go files
 	gofmt -w .
@@ -20,12 +20,16 @@ tidy: ## Fail if go.mod or go.sum need tidying
 
 vet: ## Run go vet
 	$(GO) vet ./...
+	$(GO) vet -tags=integration ./...
 
 fix: ## Fail if go fix would change a file (the CI gate)
 	@out=$$($(GO) fix -diff ./...); if [ -n "$$out" ]; then printf '%s\n' "$$out"; exit 1; fi
 
 test: ## Run the tests
 	$(GO) test -count=1 ./...
+
+integration: ## Test deployments on a disposable systemd host in Docker
+	GO="$(GO)" ./scripts/integration.sh
 
 cover: ## Run shuffled race tests and check coverage against COVER_MIN percent
 	$(GO) test -race -shuffle=on -count=1 -coverprofile=coverage.out ./...

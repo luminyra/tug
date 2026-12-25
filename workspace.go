@@ -27,7 +27,7 @@ type workspace struct {
 type repo struct {
 	name    string
 	dir     string
-	head    string // commit of origin/main
+	head    string // commit of origin/main, or of the tag to deploy
 	modules []*module
 	hasCI   bool
 }

@@ -42,7 +42,7 @@ func release(ctx context.Context, w *workspace, name, version string, yes bool, 
 		}
 		fmt.Fprintf(out, "%s %s is already released; only its dependents are updated.\n", m.name(), version)
 	} else {
-		fmt.Fprintf(out, "Release %s %s, after %s, from %.7s\n", m.name(), version, orNone(m.latest), m.repo.head)
+		fmt.Fprintf(out, "Release %s %s, after %s, from %.7s\n", m.name(), version, orElse(m.latest, "no earlier version"), m.repo.head)
 		for _, g := range gates(ctx, m, version) {
 			mark := "ok  "
 			if g.err != nil {
@@ -113,13 +113,6 @@ func release(ctx context.Context, w *workspace, name, version string, yes bool, 
 	return os.RemoveAll(tmp)
 }
 
-func orNone(version string) string {
-	if version == "" {
-		return "no earlier version"
-	}
-	return version
-}
-
 // find accepts a module's path as well as its short name.
 func (w *workspace) find(name string) *module {
 	for _, m := range w.modules {
@@ -134,8 +127,8 @@ func (w *workspace) find(name string) *module {
 // published version can never be taken back, so a typo such as v0.90.0 must
 // not get through.
 func checkVersion(m *module, version string) error {
-	if semver.Canonical(version) != version || semver.Prerelease(version) != "" {
-		return fmt.Errorf("%w: %q is not a version such as v1.2.3", errUsage, version)
+	if err := checkRelease(version); err != nil {
+		return err
 	}
 	if err := modpath.Check(m.path, version); err != nil {
 		return fmt.Errorf("%w: %w", errUsage, err)
@@ -154,6 +147,13 @@ func checkVersion(m *module, version string) error {
 	}
 	if !slices.Contains(next, version) {
 		return fmt.Errorf("%w: %s is at %s, so the next version is one of %s", errUsage, m.name(), m.latest, strings.Join(next, ", "))
+	}
+	return nil
+}
+
+func checkRelease(version string) error {
+	if semver.Canonical(version) != version || semver.Prerelease(version) != "" {
+		return fmt.Errorf("%w: %q is not a version such as v1.2.3", errUsage, version)
 	}
 	return nil
 }
@@ -263,7 +263,7 @@ func pushTag(ctx context.Context, dir string, m *module, version string) error {
 	return err
 }
 
-// checkout puts a repository's origin/main in dir. The clone borrows the
+// checkout puts the head of a repository in dir. The clone borrows the
 // objects of the repository it comes from, but pushes to that one's origin.
 func checkout(ctx context.Context, r *repo, dir string) error {
 	url, err := output(ctx, r.dir, "git", "remote", "get-url", "origin")
