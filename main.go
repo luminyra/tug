@@ -34,12 +34,11 @@ const usage = `tug releases Go modules and updates the repositories that depend 
         Prints the plan; -yes carries it out. For a version that is already
         released, only the dependents are updated.
 
-  tug deploy <service> <version> <host> [-ready url] [-yes]
+  tug deploy <service> <version> <host> [-yes]
         Run a released version of a service on a host, which ssh reaches as
         root or as a user with sudo, under systemd. The previous version
-        comes back if this one does not stay up, or if the URL, asked on the
-        host, does not answer. Deploy an older version to go back to it.
-        Prints the plan; -yes carries it out.
+        comes back if this one does not get ready and stay up. Deploy an
+        older version to go back to it. Prints the plan; -yes carries it out.
 
 All take -C <dir>, the workspace, by default found from the current directory.
 `
@@ -107,19 +106,18 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		return release(ctx, w, names[0], names[1], *yes, *jobs, out)
 	case "deploy":
 		yes := flags.Bool("yes", false, "")
-		ready := flags.String("ready", "", "")
 		names, err := parse(flags, args[1:])
 		if err != nil {
 			return err
 		}
 		if len(names) != 3 {
-			return fmt.Errorf("%w: tug deploy <service> <version> <host> [-ready url] [-yes]", errUsage)
+			return fmt.Errorf("%w: tug deploy <service> <version> <host> [-yes]", errUsage)
 		}
 		root, err := findRoot(*dir)
 		if err != nil {
 			return err
 		}
-		return deploy(ctx, root, names[0], names[1], names[2], *ready, *yes, out)
+		return deploy(ctx, root, names[0], names[1], names[2], *yes, out)
 	}
 	return fmt.Errorf("%w: unknown command %q", errUsage, args[0])
 }

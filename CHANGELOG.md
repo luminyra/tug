@@ -6,4 +6,4 @@
 
 - `tug status` lists dependencies that are behind, modules with unreleased changes, and repositories without CI.
 - `tug release` checks and tags a version of a module, then requires it in the repositories that depend on it.
-- `tug deploy` runs a released version of a service on a Linux host under systemd, and brings the previous version back if it does not stay up.
+- `tug deploy` runs a released version of a service on a Linux host under systemd, and brings the previous version back if it does not get ready and stay up.

@@ -19,31 +19,43 @@ const service = `package main
 import (
 	"flag"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"time"
 )
 
-const mode = %q
+var mode = %q
 
 func main() {
 	config := flag.String("config", "", "")
+	if mode == "better" {
+		flag.Bool("loud", false, "")
+	}
 	flag.Parse()
 	text, err := os.ReadFile(*config)
 	if err != nil || mode == "crash" {
 		fmt.Println("boom", err)
 		os.Exit(1)
 	}
-	if mode == "crash later" {
-		time.AfterFunc(4*time.Second, func() { os.Exit(3) })
-	}
-	http.HandleFunc("/readyz", func(w http.ResponseWriter, _ *http.Request) {
-		if mode == "unready" {
-			w.WriteHeader(503)
-		}
+	http.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, mode, " ", os.Args[3:], " ", string(text), os.Getenv("EXTRA"))
 	})
-	http.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, mode, " ", string(text), os.Getenv("EXTRA")) })
-	panic(http.ListenAndServe("127.0.0.1:8080", nil))
+	l, err := net.Listen("tcp", "127.0.0.1:8080")
+	if err != nil {
+		panic(err)
+	}
+	if mode != "unready" {
+		conn, err := net.Dial("unixgram", os.Getenv("NOTIFY_SOCKET"))
+		if err != nil {
+			panic(err)
+		}
+		fmt.Fprint(conn, "READY=1")
+	}
+	if mode == "crash later" {
+		time.AfterFunc(2*time.Second, func() { os.Exit(3) })
+	}
+	panic(http.Serve(l, nil))
 }
 `
 
@@ -56,9 +68,6 @@ func TestIntegrationDeploy(t *testing.T) {
 	if config == "" {
 		t.Skip("run make integration")
 	}
-	timeout := startTimeout
-	startTimeout = 25
-	defer func() { startTimeout = timeout }()
 	f := newFixture(t)
 	ssh, err := exec.LookPath("ssh")
 	if err != nil {
@@ -70,10 +79,14 @@ func TestIntegrationDeploy(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i, mode := range []string{"good", "crash", "crash later", "unready", "better"} {
-		f.commit("svc", map[string]string{
+		files := map[string]string{
 			"go.mod":          "module example.test/x/svc\n\ngo 1.27\n",
 			"cmd/svc/main.go": fmt.Sprintf(service, mode),
-		})
+		}
+		if mode == "better" { // the others do not know its new argument
+			files["Dockerfile"] = "CMD [\"-config\", \"/etc/svc/svc.toml\", \"-loud\"]\n"
+		}
+		f.commit("svc", files)
 		f.tag("svc", fmt.Sprintf("v0.%d.0", i+1))
 	}
 	host := func(script string) string {
@@ -85,7 +98,7 @@ func TestIntegrationDeploy(t *testing.T) {
 		return strings.TrimSpace(string(text))
 	}
 	deploy := func(version string, args ...string) (string, error) {
-		return f.run(append([]string{"deploy", "svc", version, "testhost", "-ready", "http://127.0.0.1:8080/readyz"}, args...)...)
+		return f.run(append([]string{"deploy", "svc", version, "testhost"}, args...)...)
 	}
 	refused := func(want string) func(string, error) {
 		return func(out string, err error) {
@@ -109,7 +122,7 @@ func TestIntegrationDeploy(t *testing.T) {
 	host("chgrp svc /etc/svc/svc.toml && chmod 640 /etc/svc/svc.toml")
 
 	refused("stopped, since no version ran before")(deploy("v0.2.0", "-yes"))
-	if got := host("systemctl is-active svc; ls /opt/svc"); strings.Contains(got, "current") || !strings.HasPrefix(got, "inactive") {
+	if got := host("systemctl is-active svc; ls /opt/svc /etc/systemd/system"); strings.Contains(got, "current") || strings.Contains(got, "svc.service") || !strings.HasPrefix(got, "inactive") {
 		t.Errorf("after a failed first deployment:\n%s", got)
 	}
 
@@ -123,7 +136,7 @@ func TestIntegrationDeploy(t *testing.T) {
 		t.Fatalf("%v\n%s", err, out)
 	}
 	contains(t, out, "svc v0.1.0 is running")
-	serves("good hello\nenv")
+	serves("good [] hello\nenv")
 	if got := host("ps -o user= -C svc; systemctl is-enabled svc"); got != "svc\nenabled" {
 		t.Errorf("runs as and is %q", got)
 	}
@@ -133,41 +146,56 @@ func TestIntegrationDeploy(t *testing.T) {
 	}
 	contains(t, out, "already runs")
 
+	// What systemctl edit writes stays in force from version to version.
+	host("mkdir /etc/systemd/system/svc.service.d && printf '[Service]\\nTimeoutStartSec=4\\n' > /etc/systemd/system/svc.service.d/override.conf")
 	for _, version := range []string{"v0.2.0", "v0.3.0", "v0.4.0"} {
 		refused("v0.1.0 is running again")(deploy(version, "-yes"))
-		serves("good hello\nenv")
+		serves("good [] hello\nenv")
 	}
 	plan, err = deploy("v0.5.0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	contains(t, plan, "now       v0.1.0", "built from the tag", "restart svc")
+	contains(t, plan, "now       v0.1.0", "built from the tag", "svc.toml -loud")
 	out, err = deploy("v0.5.0", "-yes")
 	if err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
 	contains(t, out, "after v0.1.0")
-	serves("better hello\nenv")
+	serves("better [-loud] hello\nenv")
 
 	// Going back needs no build.
 	out, err = deploy("v0.1.0", "-yes")
 	if err != nil || strings.Contains(out, "Building") {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	serves("good hello\nenv")
+	serves("good [] hello\nenv")
 
 	// The host completes a rollback after the connection broke.
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	err = run(ctx, []string{"deploy", "svc", "v0.2.0", "testhost", "-yes", "-C", f.work}, writerFunc(func(p []byte) (int, error) {
 		if strings.HasPrefix(string(p), "Starting") {
-			time.AfterFunc(3*time.Second, cancel)
+			time.AfterFunc(500*time.Millisecond, cancel)
 		}
 		return len(p), nil
 	}))
 	refused("by itself")("", err)
 	host("flock -w 40 /opt/svc/lock true")
-	serves("good hello\nenv")
+	serves("good [] hello\nenv")
+
+	// Disabling removes the link to the unit; the next deployment restores it.
+	if got := host("systemctl disable --now svc 2>&1; ls /opt/svc/v0.1.0"); !strings.Contains(got, "svc.service") {
+		t.Errorf("disabling the service left %q", got)
+	}
+	if out, err := deploy("v0.5.0", "-yes"); err != nil {
+		t.Errorf("%v\n%s", err, out)
+	}
+	if got := host("systemctl is-enabled svc; readlink /etc/systemd/system/multi-user.target.wants/svc.service"); !strings.HasPrefix(got, "enabled") {
+		t.Errorf("the service is %q", got)
+	} else {
+		t.Log(got)
+	}
 
 	host("systemctl cat ssh >/dev/null && mkdir -p /etc/other && touch /etc/other/other.toml && printf '[Service]\\nExecStart=/bin/sleep 1000\\n' > /etc/systemd/system/other.service && systemctl daemon-reload")
 	f.commit("other", map[string]string{"go.mod": "module example.test/x/other\n\ngo 1.27\n", "cmd/other/main.go": "package main\n\nfunc main() {}\n"})

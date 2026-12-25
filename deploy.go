@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"compress/gzip"
 	"context"
 	"debug/buildinfo"
@@ -13,7 +14,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 )
 
@@ -28,9 +28,6 @@ var (
 	activateScript string
 )
 
-// startTimeout is how many seconds a service has to start and be ready.
-var startTimeout = 60
-
 // A service's name becomes a directory, a systemd unit and a user.
 var serviceName = regexp.MustCompile(`^[a-z][a-z0-9-]{0,30}$`)
 
@@ -42,14 +39,13 @@ type deployment struct {
 	repo    *repo // with the version's commit as its head
 	version string
 	host    string
-	ready   string   // URL that answers on the host once the service is ready
-	args    []string // command line of the service, for a new unit
+	args    []string // command line of the service
 }
 
 // deploy runs a released version of a service on a host under systemd. A
 // version that does not stay up is replaced by the one that ran before.
-func deploy(ctx context.Context, root, name, version, host, ready string, yes bool, out io.Writer) error {
-	d, err := newDeployment(ctx, root, name, version, host, ready)
+func deploy(ctx context.Context, root, name, version, host string, yes bool, out io.Writer) error {
+	d, err := newDeployment(ctx, root, name, version, host)
 	if err != nil {
 		return err
 	}
@@ -74,12 +70,7 @@ func deploy(ctx context.Context, root, name, version, host, ready string, yes bo
 	} else {
 		fmt.Fprintf(out, "  binary    built from the tag for linux/%s\n", arch)
 	}
-	if state["unit"] == "not-found" {
-		fmt.Fprintf(out, "  systemd   new unit and user %s, running %s %s\n", name, name, strings.Join(d.args, " "))
-	} else {
-		fmt.Fprintf(out, "  systemd   restart %s\n", name)
-	}
-	fmt.Fprintf(out, "  success   the process stays up for 10 seconds%s\n", map[bool]string{true: " and " + ready + " answers"}[ready != ""])
+	fmt.Fprintf(out, "  systemd   %s.service runs %s %s\n", name, name, strings.Join(d.args, " "))
 	if !yes {
 		fmt.Fprintln(out, "Nothing was changed. Add -yes to carry this out.")
 		return nil
@@ -109,7 +100,7 @@ func orElse(text, other string) string {
 	return text
 }
 
-func newDeployment(ctx context.Context, root, name, version, host, ready string) (*deployment, error) {
+func newDeployment(ctx context.Context, root, name, version, host string) (*deployment, error) {
 	if !serviceName.MatchString(name) {
 		return nil, fmt.Errorf("%w: %q is not the name of a service", errUsage, name)
 	}
@@ -146,7 +137,7 @@ func newDeployment(ctx context.Context, root, name, version, host, ready string)
 	if !strings.Contains(files, "cmd/"+name+"/") {
 		return nil, fmt.Errorf("%s %s has no command cmd/%s to run", name, version, name)
 	}
-	d := &deployment{repo: r, version: version, host: host, ready: ready}
+	d := &deployment{repo: r, version: version, host: host}
 	dockerfile := ""
 	if slices.Contains(strings.Fields(files), "Dockerfile") {
 		if dockerfile, err = output(ctx, dir, "git", "show", commit+":Dockerfile"); err != nil {
@@ -205,10 +196,10 @@ func (d *deployment) check(state map[string]string) (string, error) {
 		return "", fmt.Errorf("%s lacks %s", d.host, state["missing"])
 	case arch == "":
 		return "", fmt.Errorf("%s is a %s machine; tug deploys to x86_64 and aarch64", d.host, state["machine"])
-	case state["unit"] == "not-found" && state["config"] != "yes":
+	case state["config"] != "yes":
 		return "", fmt.Errorf("%s has no %s; put the configuration of %s there first", d.host, d.config(), name)
 	case state["unit"] != "not-found" && state["managed"] != "yes":
-		return "", fmt.Errorf("%s has a unit %s that does not run /opt/%s/current/%s, so tug leaves it alone", d.host, name, name, name)
+		return "", fmt.Errorf("%s has a unit %s that tug did not write, so tug leaves it alone", d.host, name)
 	}
 	return arch, nil
 }
@@ -271,6 +262,13 @@ func (d *deployment) build(ctx context.Context, tmp, arch string) (string, error
 	if info.Main.Version != d.version {
 		return "", fmt.Errorf("the binary calls itself %s, not %s", info.Main.Version, d.version)
 	}
+	data, err := os.ReadFile(binary)
+	if err != nil {
+		return "", err
+	}
+	if !bytes.Contains(data, []byte("NOTIFY_SOCKET")) {
+		return "", fmt.Errorf("%s %s cannot tell systemd when it is ready, which srv does after v0.9.0; release it with a newer srv", name, d.version)
+	}
 	return binary, nil
 }
 
@@ -282,8 +280,6 @@ func (d *deployment) remote(ctx context.Context, script string, stdin io.Reader)
 		{"version", d.version},
 		{"args", strings.Join(d.args, " ")},
 		{"config", d.config()},
-		{"ready", d.ready},
-		{"timeout", strconv.Itoa(startTimeout)},
 	} {
 		vars.WriteString(v[0] + "=" + quote(v[1]) + "\n")
 	}

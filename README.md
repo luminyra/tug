@@ -45,17 +45,21 @@ tug release resil v0.8.1 -yes
 ## Deploy a service
 
 ```sh
-tug deploy quay v0.18.0 gw1                                        # print the plan
-tug deploy quay v0.18.0 gw1 -ready http://127.0.0.1:9901/readyz -yes
+tug deploy quay v0.19.0 gw1         # print the plan
+tug deploy quay v0.19.0 gw1 -yes    # carry it out
 ```
 
 `gw1` is a host that `ssh gw1` reaches as root, or as a user whose `sudo` asks for no password. It needs systemd and an x86_64 or arm64 processor, but neither Go nor Docker. Put the configuration at `/etc/quay/quay.toml` first; environment variables may go to `/etc/quay/quay.env`. tug then
 
 1. builds `cmd/quay` from the tag, on your machine, against the versions in its `go.mod`, not the ones in `go.work`;
-2. uploads it to `/opt/quay/v0.18.0/quay`;
-3. the first time, creates the user `quay` and the unit `quay.service`, which runs `/opt/quay/current/quay` with the arguments of the image. It does not change the unit again: use `systemctl edit quay`;
-4. points `current` to the version and restarts the service;
-5. brings the previous version back if the process does not stay up for 10 seconds, or if the `-ready` URL, asked on the host, does not answer within a minute.
+2. uploads it to `/opt/quay/v0.19.0/quay`;
+3. writes the unit `quay.service` next to it, with the arguments that the image has in that version, and the first time creates the user `quay`;
+4. points `/opt/quay/current` to the version, which switches the binary and the unit together, and restarts the service;
+5. brings the previous version back if the service does not tell systemd within 90 seconds that it is ready, or if it exits in the 5 seconds after that.
+
+[srv](https://github.com/luminyra/srv) tells systemd once every startup step, such as migrations, is done. A service released with srv v0.9.0 or older does not, and tug refuses it.
+
+Change the unit with `systemctl edit quay`, which every version keeps. A service whose migrations take long needs a higher `TimeoutStartSec` there.
 
 To go back, deploy the older version: its binary is still on the host. Remove old directories in `/opt/quay` when you no longer need them.
 
