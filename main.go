@@ -17,6 +17,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"slices"
 	"syscall"
 )
 
@@ -41,9 +42,13 @@ var errUsage = errors.New("usage")
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	err := run(ctx, os.Args[1:], os.Stdout)
+	interrupted := ctx.Err() != nil
 	stop()
 	switch {
 	case err == nil:
+	case interrupted:
+		fmt.Fprintf(os.Stderr, "tug: interrupted: %v\n", err)
+		os.Exit(130)
 	case errors.Is(err, errUsage):
 		fmt.Fprintf(os.Stderr, "tug: %v\nRun tug help for the commands.\n", err)
 		os.Exit(2)
@@ -54,8 +59,10 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, out io.Writer) error {
-	if len(args) == 0 {
-		args = []string{"help"}
+	isHelp := func(arg string) bool { return arg == "-h" || arg == "-help" || arg == "--help" }
+	if len(args) == 0 || args[0] == "help" || slices.ContainsFunc(args, isHelp) {
+		_, err := io.WriteString(out, usage)
+		return err
 	}
 	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
@@ -90,9 +97,6 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 			return err
 		}
 		return release(ctx, w, names[0], names[1], *yes, *jobs, out)
-	case "help", "-h", "-help", "--help":
-		_, err := io.WriteString(out, usage)
-		return err
 	}
 	return fmt.Errorf("%w: unknown command %q", errUsage, args[0])
 }

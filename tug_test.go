@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -215,7 +217,7 @@ func TestReleaseUpdatesDependents(t *testing.T) {
 	}
 
 	out, err := f.run("release", "lib", "v0.2.0", "-yes")
-	if err == nil || !strings.Contains(err.Error(), "1 of 2 repositories still need lib v0.2.0: bad") {
+	if err == nil || !strings.Contains(err.Error(), "1 of 2 repositories failed to move to lib v0.2.0: bad") {
 		t.Fatalf("err = %v\n%s", err, out)
 	}
 	contains(t, out, "Released lib v0.2.0", "ok    good", "FAIL  bad", "undefined: lib.Old")
@@ -230,6 +232,9 @@ func TestReleaseUpdatesDependents(t *testing.T) {
 		t.Errorf("the commit holds:\n%s", files)
 	}
 	contains(t, f.git(f.dir("busy"), "status", "--porcelain"), "draft.go")
+	if left, _ := filepath.Glob(filepath.Join(f.root, "tmp", "tug-*", "update", "*")); len(left) != 2 {
+		t.Errorf("only the checkout and the log of bad should be kept, found %v", left)
+	}
 
 	// Once bad is fixed, the same command finishes the rest.
 	f.commit("bad", map[string]string{"a.go": user("bad")["a.go"]})
@@ -239,8 +244,54 @@ func TestReleaseUpdatesDependents(t *testing.T) {
 	}
 	contains(t, out, "already released", "Update 1 repositories", "ok    bad")
 	contains(t, f.onMain("bad", "go.mod"), "example.test/x/lib v0.2.0")
-	if left, _ := filepath.Glob(filepath.Join(f.root, "tmp", "tug-*", "update", "bad")); len(left) != 1 {
-		t.Errorf("only the failed checkout should be kept, found %v", left)
+}
+
+// A repository that cannot be reached after it took a push was still pushed.
+func TestReleaseSurvivesLossOfRemote(t *testing.T) {
+	f := platform(t)
+	for _, repo := range []string{"lib", "good"} {
+		hook := filepath.Join(f.remote(repo), "hooks", "post-receive")
+		f.write(hook, "#!/bin/sh\nmv HEAD HEAD.off\n")
+		if err := os.Chmod(hook, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out, err := f.run("release", "lib", "v0.2.0", "-yes")
+	if err == nil || strings.Contains(err.Error(), "not released") || !strings.HasSuffix(err.Error(), ": bad") {
+		t.Errorf("err = %v", err)
+	}
+	contains(t, out, "Released lib v0.2.0", "ok    good")
+}
+
+// The checks of good do not visit its module extra, which v0.2.0 breaks.
+func TestReleaseChecksEveryModule(t *testing.T) {
+	f := platform(t)
+	f.commit("good", map[string]string{
+		"extra/go.mod": "module example.test/x/good/extra\n\ngo 1.27\n\nrequire example.test/x/lib v0.1.0\n",
+		"extra/a.go":   "package extra\n\nimport \"example.test/x/lib\"\n\nvar N = lib.Old\n",
+	})
+	out, err := f.run("release", "lib", "v0.2.0", "-yes")
+	if err == nil || !strings.HasSuffix(err.Error(), ": bad, good") {
+		t.Errorf("err = %v", err)
+	}
+	contains(t, out, "good/extra: go vet")
+	contains(t, f.onMain("good", "go.mod"), "example.test/x/lib v0.1.0")
+}
+
+func TestReleaseRefusesLocalTag(t *testing.T) {
+	f := platform(t)
+	f.git(f.dir("lib"), "tag", "v0.2.0")
+	if out, err := f.run("release", "lib", "v0.2.0", "-yes"); err == nil || !strings.Contains(err.Error(), "origin does not") {
+		t.Errorf("err = %v\n%s", err, out)
+	}
+}
+
+func TestInterrupt(t *testing.T) {
+	f := platform(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := run(ctx, []string{"status", "-C", f.work}, io.Discard); !errors.Is(err, context.Canceled) || strings.Contains(err.Error(), "\n") {
+		t.Errorf("err = %v, want it once", err)
 	}
 }
 
@@ -349,9 +400,14 @@ func TestUsage(t *testing.T) {
 			t.Errorf("tug %v: err = %v\n%s", args, err, out)
 		}
 	}
-	var out bytes.Buffer
-	if err := run(t.Context(), nil, &out); err != nil || out.String() != usage {
-		t.Errorf("help: %v\n%s", err, &out)
+	for _, args := range [][]string{nil, {"help"}, {"-h"}, {"release", "-h"}, {"status", "--help"}} {
+		var out bytes.Buffer
+		if err := run(t.Context(), args, &out); err != nil || out.String() != usage {
+			t.Errorf("tug %v: %v\n%s", args, err, &out)
+		}
+	}
+	if err := run(t.Context(), []string{"status", "-C", t.TempDir()}, io.Discard); err == nil {
+		t.Error("an empty directory passed for a workspace")
 	}
 }
 

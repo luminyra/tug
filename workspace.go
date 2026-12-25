@@ -62,11 +62,17 @@ func open(ctx context.Context, dir string, fetch bool) (*workspace, error) {
 	if err != nil {
 		return nil, err
 	}
+	if len(gits) == 0 {
+		return nil, fmt.Errorf("no repositories in %s", dir)
+	}
 	repos := make([]*repo, len(gits))
 	errs := make([]error, len(gits))
 	each(8, gits, func(i int, git string) {
 		repos[i], errs[i] = readRepo(ctx, filepath.Dir(git), fetch)
 	})
+	if err := ctx.Err(); err != nil {
+		return nil, err // rather than the same from every repository
+	}
 	if err := errors.Join(errs...); err != nil {
 		return nil, err
 	}
@@ -116,8 +122,8 @@ func readRepo(ctx context.Context, dir string, fetch bool) (*repo, error) {
 		return r, nil
 	}
 	if fetch {
-		if err := r.fetch(ctx); err != nil {
-			return nil, err
+		if _, err := output(ctx, dir, "git", "fetch", "--quiet", "--tags", "origin"); err != nil {
+			return nil, fmt.Errorf("%s: %w", r.name, err)
 		}
 	}
 	head, err := output(ctx, dir, "git", "for-each-ref", "--format=%(objectname)", mainRef)
@@ -149,13 +155,6 @@ func readRepo(ctx context.Context, dir string, fetch bool) (*repo, error) {
 		r.modules = append(r.modules, m)
 	}
 	return r, nil
-}
-
-func (r *repo) fetch(ctx context.Context) error {
-	if _, err := output(ctx, r.dir, "git", "fetch", "--quiet", "--tags", "origin"); err != nil {
-		return fmt.Errorf("%s: %w", r.name, err)
-	}
-	return nil
 }
 
 func (r *repo) readModule(ctx context.Context, file string) (*module, error) {

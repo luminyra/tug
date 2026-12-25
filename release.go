@@ -37,6 +37,9 @@ func release(ctx context.Context, w *workspace, name, version string, yes bool, 
 	tagged := version == m.latest
 	ready := true
 	if tagged {
+		if err := checkTagPushed(ctx, m, version); err != nil {
+			return err
+		}
 		fmt.Fprintf(out, "%s %s is already released; only its dependents are updated.\n", m.name(), version)
 	} else {
 		fmt.Fprintf(out, "Release %s %s, after %s, from %.7s\n", m.name(), version, orNone(m.latest), m.repo.head)
@@ -87,9 +90,16 @@ func release(ctx context.Context, w *workspace, name, version string, yes bool, 
 		return err
 	}
 	if !tagged {
-		if err := publish(ctx, tmp, m, version, out); err != nil {
-			return fmt.Errorf("%w\nThe version was not released. The checkout is kept in %s", err, tmp)
+		fmt.Fprintf(out, "Checking %s\n", m.repo.name)
+		dir := filepath.Join(tmp, "release")
+		if err := prepare(ctx, dir, m); err != nil {
+			return fmt.Errorf("%w\nThe version was not released. The checkout is kept in %s", err, dir)
 		}
+		// A push that fails may still have arrived, if the connection broke.
+		if err := pushTag(ctx, dir, m, version); err != nil {
+			return fmt.Errorf("%w\nRun the same command again: it continues from what is on origin", err)
+		}
+		fmt.Fprintf(out, "Released %s %s\n", m.name(), version)
 	}
 	if len(dependents) > 0 {
 		fmt.Fprintf(out, "Waiting for %s@%s on the module proxy\n", m.path, version)
@@ -223,25 +233,34 @@ func checkChangelog(ctx context.Context, m *module, version string) error {
 	return fmt.Errorf("no line \"Released as %s.\" on origin/main", tag)
 }
 
-// publish runs the checks on a clean checkout and pushes the tag.
-func publish(ctx context.Context, tmp string, m *module, version string, out io.Writer) error {
-	fmt.Fprintf(out, "Checking %s\n", m.repo.name)
-	dir := filepath.Join(tmp, "release")
+// checkTagPushed tells a released version from a tag that is only local.
+func checkTagPushed(ctx context.Context, m *module, version string) error {
+	ref := "refs/tags/" + m.tag(version)
+	found, err := output(ctx, m.repo.dir, "git", "ls-remote", "origin", ref)
+	if err != nil {
+		return err
+	}
+	if found == "" {
+		return fmt.Errorf("%s has the tag %s, but origin does not; push it or delete it", m.repo.dir, m.tag(version))
+	}
+	return nil
+}
+
+// prepare makes a clean checkout for the release and checks it.
+func prepare(ctx context.Context, dir string, m *module) error {
 	if err := checkout(ctx, m.repo, dir); err != nil {
 		return err
 	}
-	if err := makeCheck(ctx, dir); err != nil {
-		return err
-	}
+	return verify(ctx, dir, []*module{m})
+}
+
+func pushTag(ctx context.Context, dir string, m *module, version string) error {
 	tag := m.tag(version)
 	if _, err := output(ctx, dir, "git", "tag", "-a", tag, "-m", tag, m.repo.head); err != nil {
 		return err
 	}
-	if _, err := output(ctx, dir, "git", "push", "--quiet", "origin", "refs/tags/"+tag); err != nil {
-		return err
-	}
-	fmt.Fprintf(out, "Released %s %s\n", m.name(), version)
-	return m.repo.fetch(ctx)
+	_, err := output(ctx, dir, "git", "push", "--quiet", "origin", "refs/tags/"+tag)
+	return err
 }
 
 // checkout puts a repository's origin/main in dir. The clone borrows the
@@ -272,8 +291,22 @@ func checkout(ctx context.Context, r *repo, dir string) error {
 	return nil
 }
 
-// makeCheck runs the checks of a repository. They write to a log beside it,
-// whose last lines the error carries.
+// verify runs the checks of a repository, and go vet in the given modules:
+// not every make check visits every module, and each must at least compile.
+func verify(ctx context.Context, dir string, modules []*module) error {
+	if err := makeCheck(ctx, dir); err != nil {
+		return err
+	}
+	for _, m := range modules {
+		if _, err := output(ctx, m.in(dir), "go", "vet", "./..."); err != nil {
+			return fmt.Errorf("%s: %w", m.name(), err)
+		}
+	}
+	return nil
+}
+
+// makeCheck runs make check. It writes to a log beside the checkout, whose
+// last lines the error carries.
 func makeCheck(ctx context.Context, dir string) error {
 	log := dir + ".log"
 	file, err := os.Create(log)
@@ -320,14 +353,16 @@ func update(ctx context.Context, tmp string, m *module, version string, dependen
 		defer mu.Unlock()
 		if err != nil {
 			failed = append(failed, d.repo.name)
-			fmt.Fprintf(out, "  FAIL  %s, not pushed; the checkout is in %s\n    %v\n", d.repo.name, dir, err)
+			fmt.Fprintf(out, "  FAIL  %s, see the checkout in %s\n    %v\n", d.repo.name, dir, err)
 			return
 		}
+		// Left behind, these only take up space until the system clears them.
+		_ = errors.Join(os.RemoveAll(dir), os.Remove(dir+".log"))
 		fmt.Fprintf(out, "  ok    %s, pushed after %s\n", d.repo.name, time.Since(start).Round(time.Second))
 	})
 	if len(failed) > 0 {
 		slices.Sort(failed)
-		return fmt.Errorf("%d of %d repositories still need %s %s: %s", len(failed), len(dependents), m.name(), version, strings.Join(failed, ", "))
+		return fmt.Errorf("%d of %d repositories failed to move to %s %s: %s", len(failed), len(dependents), m.name(), version, strings.Join(failed, ", "))
 	}
 	return nil
 }
@@ -360,7 +395,7 @@ func updateOne(ctx context.Context, dir string, m *module, version string, d dep
 			return err
 		}
 	}
-	if err := makeCheck(ctx, dir); err != nil {
+	if err := verify(ctx, dir, changed); err != nil {
 		return err
 	}
 	// Only what go get and go mod tidy wrote, not what the checks left behind.
@@ -377,8 +412,6 @@ func updateOne(ctx context.Context, dir string, m *module, version string, d dep
 	if _, err := output(ctx, dir, "git", "commit", "--quiet", "-m", "Require "+m.name()+" "+version); err != nil {
 		return err
 	}
-	if _, err := output(ctx, dir, "git", "push", "--quiet", "origin", "HEAD:refs/heads/main"); err != nil {
-		return err
-	}
-	return d.repo.fetch(ctx)
+	_, err := output(ctx, dir, "git", "push", "--quiet", "origin", "HEAD:refs/heads/main")
+	return err
 }
