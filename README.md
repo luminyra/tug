@@ -1,6 +1,10 @@
+<img align="right" src="https://images.luminyra.dev/luminyra/github/tug/logo-v5.webp" alt="A teal tugboat with a red funnel." width="96" height="96">
+
 # tug
 
 tug releases Go modules that live in many repositories, and moves the modules that depend on them to the new version. It also puts the services among them on Linux hosts, as plain binaries. It is one command without a configuration file, a database or a server: the dependencies come from the `go.mod` files, the versions from the git tags.
+
+<p align="center"><img src="https://images.luminyra.dev/luminyra/github/tug/cover.webp" alt="A tugboat tows a barge carrying two wooden crates." width="640"></p>
 
 ## Install
 
@@ -33,6 +37,8 @@ First add the entry to `CHANGELOG.md`, with its line ``Released as `v0.8.2`.``, 
 2. runs `make check` on a clean checkout, and `go vet` in the module in case `make check` leaves it out, then pushes the tag;
 3. waits until the module proxy serves the version;
 4. in each repository that requires an older version, runs `go get`, `go mod tidy` and the same checks, and pushes the commit to `main` if they pass.
+
+<p align="center"><a href="https://images.luminyra.dev/luminyra/github/tug/demo.webp"><img src="https://images.luminyra.dev/luminyra/github/tug/demo.webp" alt="After releasing resil v0.8.2, tug pushes updates that pass checks, keeps failed checkouts and skips repositories with unpushed work." width="760"></a></p>
 
 A repository whose checks fail is not pushed. tug names it and keeps its checkout and log. One with uncommitted or unpushed work is skipped. Run the same command again to finish those: a version that is already released is not tagged again. So to catch up with a release of the past, name the latest version:
 
