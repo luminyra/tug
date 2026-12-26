@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-27
+
+Released as `v0.1.0`.
+
 ### Added
 
 - `tug status` lists dependencies that are behind, modules with unreleased changes, and repositories without CI.
