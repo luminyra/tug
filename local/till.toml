@@ -1,0 +1,27 @@
+[http]
+addr = "127.0.0.1:18082"
+[grpc]
+addr = "127.0.0.1:19082"
+[internal]
+addr = "127.0.0.1:19182"
+[database]
+url = "postgres://till:till@127.0.0.1:5432/till?sslmode=disable"
+[auth]
+issuer = "http://localhost:18080"
+jwks = { allow_http = true }
+gateway_secrets = ["{{secret "identity"}}"]
+[secrets]
+key = "{{secret "till"}}"
+[channels]
+allow_networks = ["127.0.0.0/8"]
+[payments]
+currencies = ["usd"]
+[ward]
+origin = "http://127.0.0.1:18080"
+[ward.events]
+enabled = true
+[events]
+enabled = true
+[admin]
+addr = "127.0.0.1:18092"
+console_app = "77617264-0000-8000-8000-636f6e736f6c"

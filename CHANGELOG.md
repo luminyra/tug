@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- `tug up` builds the services from their working copies and runs them on this machine as plain binaries, with the containers they need. `tug down` stops them and `tug ps` lists them.
+
 ## [0.1.0] - 2026-12-27
 
 Released as `v0.1.0`.

@@ -1,0 +1,15 @@
+[listen]
+tcp = "127.0.0.1:17001"
+ws = "127.0.0.1:18093"
+[auth]
+issuer = "http://localhost:18080"
+apps = ["{{app}}"]
+jwks = { allow_http = true }
+identity = { secret = "{{secret "identity"}}" }
+[nats]
+url = "nats://127.0.0.1:4222"
+[[services]]
+id = 1
+name = "chat"
+[admin]
+address = "127.0.0.1:19193"

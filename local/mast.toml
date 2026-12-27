@@ -1,0 +1,20 @@
+operators = { ops = "mo_{{secret "mast_operator"}}" }
+[http]
+addr = "127.0.0.1:18084"
+[grpc]
+addr = "127.0.0.1:19084"
+[internal]
+addr = "127.0.0.1:19184"
+[database]
+url = "postgres://mast:mast@127.0.0.1:5432/mast?sslmode=disable"
+[auth]
+issuer = "http://localhost:18080"
+jwks = { allow_http = true }
+gateway_secrets = ["{{secret "identity"}}"]
+console_app = "77617264-0000-8000-8000-636f6e736f6c"
+[secrets]
+key = "{{secret "mast"}}"
+[ward]
+origin = "http://127.0.0.1:18080"
+[nats]
+url = "nats://127.0.0.1:4222"

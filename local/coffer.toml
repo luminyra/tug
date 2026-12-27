@@ -1,0 +1,10 @@
+addr = "127.0.0.1:18083"
+ward_origin = "http://127.0.0.1:18080"
+keys = "1:{{secret "coffer"}}"
+digest_key = "{{secret "coffer_digest"}}"
+[database]
+url = "postgres://coffer:coffer@127.0.0.1:5432/coffer?sslmode=disable"
+[internal]
+addr = "127.0.0.1:19183"
+[ward.events]
+enabled = true

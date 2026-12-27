@@ -2,7 +2,7 @@
 
 # tug
 
-tug releases Go modules that live in many repositories, and moves the modules that depend on them to the new version. It also puts the services among them on Linux hosts, as plain binaries. It is one command without a configuration file, a database or a server: the dependencies come from the `go.mod` files, the versions from the git tags.
+tug releases Go modules that live in many repositories, and moves the modules that depend on them to the new version. It also puts the services among them on Linux hosts, as plain binaries, and runs them all on your own machine. It is one command without a configuration file, a database or a server: the dependencies come from the `go.mod` files, the versions from the git tags.
 
 <p align="center"><img src="https://images.luminyra.dev/luminyra/github/tug/cover.webp" alt="A tugboat tows a barge carrying two wooden crates." width="640"></p>
 
@@ -73,9 +73,33 @@ A restart interrupts the service for as long as it takes to stop and start. And 
 
 `make integration` tests all of this on a disposable host in Docker.
 
+## Run everything on your machine
+
+```sh
+tug up              # all services
+tug up bell till    # these, and ward
+tug ps              # which run, and where they are reached
+tug down            # stop them; the containers go on
+```
+
+`tug up` needs Docker with Compose, for PostgreSQL, Redis, NATS, SeaweedFS and Mailpit alone. The services run as plain binaries, on macOS and Linux. tug
+
+1. starts the containers of the workspace's `compose.yaml`, and writes [that file](local/compose.yaml) if there is none;
+2. builds the services from your working copies, uncommitted changes included, against the libraries that `go.work` lists;
+3. starts ward, and makes an app named Demo in it the first time;
+4. starts the others, and waits until each says that it is ready. For one that does not, it prints the end of its log.
+
+Run it again after a change: it restarts the services whose binary or configuration changed, and leaves the others alone. They go on when the terminal closes, but do not come back by themselves after a crash or a reboot.
+
+Everything is in `.tug` in the workspace: `.tug/<service>/<service>.toml`, `.tug/<service>/log`, and `.tug/secrets.json` with the secrets that tug made, ward's `admin_token` among them. tug writes a configuration once, from [`local/`](local), and keeps your edits; delete the file to get a new one. All ports are on the loopback interface. quay, the gateway, is at `http://<service>.localhost:18000`.
+
+To start over, with empty databases: `tug down`, then `docker compose down -v`, and delete `.tug`.
+
+The services do not know the Demo app yet: bell, till, mast, crate, murmur and lark refuse its users until an operator sets the app up there. atoll gives out no sandboxes until `atoll verify` has passed. This is for development: the passwords of the containers are public, and the services call each other without TLS.
+
 ## What it leaves to you
 
 - **Releasing the dependents.** They get a commit, not a tag. Go picks the highest version that anything in a build requires, so an application gets the new version by requiring it itself.
 - **Updating `go.work`.**
-- **Images, web consoles, configuration and secrets.** `tug deploy` handles the Go binary only.
+- **Images, web consoles, and the configuration and secrets of hosts.** `tug deploy` handles the Go binary only, and `tug up` starts no console.
 - **Major versions from v2.** Their module path changes, and so do the imports. tug does not rewrite them.

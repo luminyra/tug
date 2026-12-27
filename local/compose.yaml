@@ -1,0 +1,170 @@
+# 本机开发用的基础设施，tug up 会启动它。中台服务不在这里：它们在本机直接以
+# Go 二进制运行，通过 127.0.0.1 连接下面这些容器。密码都是公开的开发密码，不要用于生产。
+#
+#   docker compose up -d --wait                      # 必需的：postgres redis nats storage mailpit
+#   docker compose --profile consul up -d --wait     # 另加 Consul（服务开了 [discovery] 才需要）
+#   docker compose --profile jaeger up -d --wait     # 另加 Jaeger（看链路追踪）
+#   docker compose --profile '*' down                # 停止，保留数据
+#   docker compose --profile '*' down -v             # 停止并清空数据
+name: luminyra-infra
+
+services:
+  # 每个服务一个库，库名、用户名、密码都等于服务名：
+  #   postgres://ward:ward@127.0.0.1:5432/ward?sslmode=disable
+  postgres:
+    image: postgres:18.7@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328
+    # 所有服务共用一个实例，各自的连接池加起来会超过默认的 100。
+    command: ["-c", "max_connections=300"]
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    configs:
+      - source: databases
+        target: /docker-entrypoint-initdb.d/databases.sql
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - postgres:/var/lib/postgresql
+    healthcheck:
+      # 走 TCP：执行初始化脚本的临时实例不监听 TCP，这样不会提前算作就绪。
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  # 只有 ward 用，做限流计数：redis://127.0.0.1:6379/0
+  redis:
+    image: redis:8.12.2-alpine@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2
+    ports:
+      - "127.0.0.1:6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  # 服务间的事件，以及 pier 与 lark 的消息和路由，都走 JetStream：
+  # nats://127.0.0.1:4222，监控页在 http://127.0.0.1:8222
+  nats:
+    image: nats:2.12.15-alpine@sha256:b270f5e2428354c0335612694d7dd2fb588148e567a5757fdff325ef9c9332e6
+    command: ["--jetstream", "--store_dir", "/data", "--http_port", "8222"]
+    ports:
+      - "127.0.0.1:4222:4222"
+      - "127.0.0.1:8222:8222"
+    volumes:
+      - nats:/data
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8222/healthz?js-enabled-only=true"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  # S3 兼容的对象存储 SeaweedFS：http://127.0.0.1:8333，path_style = true
+  #   crate：桶 files，access key crate / crate-secret
+  #   lark： 桶 lark， access key lark / lark-secret
+  storage:
+    image: chrislusf/seaweedfs:4.57@sha256:ac75168c58bd25cb9a01ae7e41647373c53a20894ed5696f3aa2d17f12a29e6f
+    command: ["server", "-s3", "-s3.config=/etc/seaweedfs/s3.json", "-dir=/data", "-ip=storage", "-ip.bind=0.0.0.0"]
+    configs:
+      - source: s3
+        target: /etc/seaweedfs/s3.json
+    ports:
+      - "127.0.0.1:8333:8333"
+    volumes:
+      - storage:/data
+    # 启动后建好 files 和 lark 两个桶，已有的跳过。
+    post_start:
+      - command:
+          - sh
+          - -c
+          - |
+            i=0
+            until wget -q -O /dev/null http://127.0.0.1:8333/healthz; do
+              i=$$((i + 1)); [ $$i -lt 60 ] || exit 1; sleep 1
+            done
+            for b in files lark; do
+              echo 's3.bucket.list' | weed shell -master=storage:9333 | grep -qw "$$b" ||
+                echo "s3.bucket.create -name $$b" | weed shell -master=storage:9333
+            done
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8333/healthz"]
+      interval: 2s
+      timeout: 3s
+      retries: 60
+
+  # 开发用邮箱，ward 和 bell 的 SMTP 指到 127.0.0.1:1025（security = "none"），
+  # 收到的邮件在 http://127.0.0.1:8025
+  mailpit:
+    image: axllent/mailpit:v1.29@sha256:757f22b56c1da03570afdb3d259effe5091018008a81bbedc8158cee7e16fdbc
+    ports:
+      - "127.0.0.1:1025:1025"
+      - "127.0.0.1:8025:8025"
+    healthcheck:
+      test: ["CMD", "/mailpit", "readyz"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  # 可选：服务发现，http://127.0.0.1:8500。数据只在内存里。
+  consul:
+    image: hashicorp/consul:1.22.7@sha256:a230dcea0bb107bd7958a912d1429fb7f9d399637de7ffb814b34412b9e8c543
+    profiles: [consul]
+    command: ["agent", "-dev", "-client", "0.0.0.0", "-log-level", "warn"]
+    ports:
+      - "127.0.0.1:8500:8500"
+    healthcheck:
+      test: ["CMD", "consul", "members"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  # 可选：链路追踪，页面在 http://127.0.0.1:16686。服务的 [telemetry] 配
+  # otlp_endpoint = "127.0.0.1:4317"、otlp_insecure = true
+  jaeger:
+    image: jaegertracing/jaeger:2.23.0@sha256:3823829974ccfc2485d2e48b165579091f32295022ae80ca49704e2f4834116e
+    profiles: [jaeger]
+    ports:
+      - "127.0.0.1:4317:4317"
+      - "127.0.0.1:16686:16686"
+
+configs:
+  # 只在数据卷是空的时候执行一次。
+  databases:
+    content: |
+      CREATE ROLE ward   LOGIN PASSWORD 'ward';
+      CREATE ROLE bell   LOGIN PASSWORD 'bell';
+      CREATE ROLE till   LOGIN PASSWORD 'till';
+      CREATE ROLE mast   LOGIN PASSWORD 'mast';
+      CREATE ROLE crate  LOGIN PASSWORD 'crate';
+      CREATE ROLE murmur LOGIN PASSWORD 'murmur';
+      CREATE ROLE lark   LOGIN PASSWORD 'lark';
+      CREATE ROLE weir   LOGIN PASSWORD 'weir';
+      CREATE ROLE coffer LOGIN PASSWORD 'coffer';
+      CREATE ROLE atoll  LOGIN PASSWORD 'atoll';
+      CREATE ROLE berth  LOGIN PASSWORD 'berth';
+      CREATE ROLE quay   LOGIN PASSWORD 'quay';
+      CREATE DATABASE ward   OWNER ward;
+      CREATE DATABASE bell   OWNER bell;
+      CREATE DATABASE till   OWNER till;
+      CREATE DATABASE mast   OWNER mast;
+      CREATE DATABASE crate  OWNER crate;
+      CREATE DATABASE murmur OWNER murmur;
+      CREATE DATABASE lark   OWNER lark;
+      CREATE DATABASE weir   OWNER weir;
+      CREATE DATABASE coffer OWNER coffer;
+      CREATE DATABASE atoll  OWNER atoll;
+      CREATE DATABASE berth  OWNER berth;
+      CREATE DATABASE quay   OWNER quay;
+  s3:
+    content: |
+      {"identities": [
+        {"name": "crate", "credentials": [{"accessKey": "crate", "secretKey": "crate-secret"}],
+         "actions": ["Read:files", "Write:files", "List:files"]},
+        {"name": "lark", "credentials": [{"accessKey": "lark", "secretKey": "lark-secret"}],
+         "actions": ["Read:lark", "Write:lark", "List:lark"]}
+      ]}
+
+volumes:
+  postgres:
+  nats:
+  storage:

@@ -1,0 +1,28 @@
+[http]
+addr = "127.0.0.1:18081"
+[grpc]
+addr = "127.0.0.1:19081"
+[internal]
+addr = "127.0.0.1:19181"
+[database]
+url = "postgres://bell:bell@127.0.0.1:5432/bell?sslmode=disable"
+[auth]
+issuer = "http://localhost:18080"
+jwks = { allow_http = true }
+gateway_secrets = ["{{secret "identity"}}"]
+[secrets]
+key = "{{secret "bell"}}"
+# The Mailpit of compose.yaml is on this machine.
+[channels]
+allow_networks = ["127.0.0.0/8"]
+[ward]
+address = "127.0.0.1:19080"
+insecure = true
+[ward.events]
+enabled = true
+[till]
+enabled = true
+[nats]
+url = "nats://127.0.0.1:4222"
+[console]
+app = "77617264-0000-8000-8000-636f6e736f6c"

@@ -1,0 +1,28 @@
+[[apps]]
+id = "{{app}}"
+plugins = "open"
+return_urls = ["http://localhost:3000/"]
+[auth]
+issuer = "http://localhost:18080"
+jwks = { allow_http = true }
+gateway_secrets = ["{{secret "identity"}}"]
+[database]
+url = "postgres://berth:berth@127.0.0.1:5432/berth?sslmode=disable"
+[http]
+addr = "127.0.0.1:18090"
+public_url = "http://localhost:18090"
+[pages]
+addr = "127.0.0.1:18091"
+public_url = "http://127.0.0.1:18091"
+[grpc]
+addr = "127.0.0.1:19090"
+[internal]
+addr = "127.0.0.1:19190"
+[secrets]
+keyring = "1:{{secret "berth"}}"
+bridge_key = "{{secret "berth_bridge"}}"
+[storage]
+dir = "{{dir}}/data"
+# process runs hosted plugins with Bun, as this user: for trusted ones alone.
+[hosted]
+runtime = "off"

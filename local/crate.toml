@@ -1,0 +1,29 @@
+[http]
+addr = "127.0.0.1:18085"
+[grpc]
+addr = "127.0.0.1:19085"
+[internal]
+addr = "127.0.0.1:19185"
+[database]
+url = "postgres://crate:crate@127.0.0.1:5432/crate?sslmode=disable"
+[auth]
+issuer = "http://localhost:18080"
+jwks = { allow_http = true }
+gateway_secrets = ["{{secret "identity"}}"]
+[secrets]
+key = "{{secret "crate"}}"
+[ward.events]
+enabled = true
+[events]
+enabled = true
+[nats]
+url = "nats://127.0.0.1:4222"
+[storage]
+endpoint = "http://127.0.0.1:8333"
+region = "us-east-1"
+bucket = "files"
+access_key_id = "crate"
+secret_access_key = "crate-secret"
+path_style = true
+[console]
+app = "77617264-0000-8000-8000-636f6e736f6c"

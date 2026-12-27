@@ -5,6 +5,7 @@
 //	tug release resil v0.9.0         print what the release would do
 //	tug release resil v0.9.0 -yes    do it
 //	tug deploy ward v0.27.0 host     print how the service would get there
+//	tug up                           run the services on this machine
 //
 // It runs in a workspace: a directory with a go.work file whose direct
 // children are clones of the repositories. There is nothing to configure.
@@ -39,6 +40,18 @@ const usage = `tug releases Go modules and updates the repositories that depend 
         root or as a user with sudo, under systemd. The previous version
         comes back if this one does not get ready and stay up. Deploy an
         older version to go back to it. Prints the plan; -yes carries it out.
+
+  tug up [service...]
+        Run the services on this machine, all of them or those named and
+        ward, as plain binaries built from the working copies. Starts the
+        containers they need with Docker Compose. Run it again after a
+        change: only the services that changed are restarted.
+
+  tug down [service...]
+        Stop them. The containers go on.
+
+  tug ps
+        List them, and where they are reached.
 
 All take -C <dir>, the workspace, by default found from the current directory.
 `
@@ -118,6 +131,28 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 			return err
 		}
 		return deploy(ctx, root, names[0], names[1], names[2], *yes, out)
+	case "up", "down", "ps":
+		names, err := parse(flags, args[1:])
+		if err != nil {
+			return err
+		}
+		root, err := findRoot(*dir)
+		if err != nil {
+			return err
+		}
+		l, err := newLocal(root, out)
+		if err != nil {
+			return err
+		}
+		switch {
+		case args[0] == "up":
+			return l.up(ctx, names)
+		case args[0] == "down":
+			return l.down(names)
+		case len(names) != 0:
+			return fmt.Errorf("%w: ps takes no arguments", errUsage)
+		}
+		return l.ps()
 	}
 	return fmt.Errorf("%w: unknown command %q", errUsage, args[0])
 }

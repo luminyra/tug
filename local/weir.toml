@@ -1,0 +1,18 @@
+listen = "127.0.0.1:18088"
+[internal]
+address = "127.0.0.1:19188"
+[database]
+url = "postgres://weir:weir@127.0.0.1:5432/weir?sslmode=disable"
+[secrets]
+key = "{{secret "weir"}}"
+[ward]
+issuer = "http://localhost:18080"
+jwks = { allow_http = true }
+address = "127.0.0.1:19080"
+insecure = true
+apps = ["77617264-0000-8000-8000-636f6e736f6c", "{{app}}"]
+console_app = "77617264-0000-8000-8000-636f6e736f6c"
+admin_only_apps = ["77617264-0000-8000-8000-636f6e736f6c"]
+secret_keys = { "{{app}}" = "{{appKey}}" }
+[ward.events]
+url = "nats://127.0.0.1:4222"

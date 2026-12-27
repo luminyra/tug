@@ -1,0 +1,98 @@
+# The public entry, http://<name>.localhost:18000, and pier's raw TCP on :17000.
+[[listeners]]
+name = "public"
+address = "127.0.0.1:18000"
+[[listeners]]
+name = "pier-tcp"
+address = "127.0.0.1:17000"
+tcp = { cluster = "pier-tcp", idle_timeout = "10m" }
+[admin]
+address = "127.0.0.1:19194"
+[auth.identity]
+secret = "{{secret "identity"}}"
+[[auth.providers]]
+name = "ward"
+ward = { issuer = "http://localhost:18080", apps = ["{{app}}"], jwks = { allow_http = true } }
+[[clusters]]
+name = "pier-tcp"
+endpoints = [{ address = "127.0.0.1:17001" }]
+
+[[clusters]]
+name = "pier"
+endpoints = [{ address = "127.0.0.1:18093" }]
+[[routes]]
+name = "pier"
+match = { hosts = ["pier.localhost"] }
+cluster = "pier"
+stream_timeout = "1h"
+plugins.auth = { public = true }
+
+[[clusters]]
+name = "weir"
+endpoints = [{ address = "127.0.0.1:18088" }]
+[[routes]]
+name = "weir"
+match = { hosts = ["weir.localhost"] }
+cluster = "weir"
+stream_timeout = "1h"
+plugins.auth = { public = true }
+
+[[clusters]]
+name = "lark"
+endpoints = [{ address = "127.0.0.1:18087" }]
+[[routes]]
+name = "lark"
+match = { hosts = ["lark.localhost"], prefix = "/v1" }
+cluster = "lark"
+stream_timeout = "1h"
+plugins.auth = { providers = ["ward"] }
+
+[[clusters]]
+name = "till"
+endpoints = [{ address = "127.0.0.1:18082" }]
+[[routes]]
+name = "till"
+match = { hosts = ["till.localhost"], prefix = "/v1" }
+cluster = "till"
+stream_timeout = "1h"
+plugins.auth = { providers = ["ward"] }
+
+[[clusters]]
+name = "bell"
+endpoints = [{ address = "127.0.0.1:18081" }]
+[[routes]]
+name = "bell"
+match = { hosts = ["bell.localhost"], prefix = "/v1" }
+cluster = "bell"
+stream_timeout = "1h"
+plugins.auth = { providers = ["ward"] }
+
+[[clusters]]
+name = "mast"
+endpoints = [{ address = "127.0.0.1:18084" }]
+[[routes]]
+name = "mast"
+match = { hosts = ["mast.localhost"], prefix = "/v1/edge" }
+cluster = "mast"
+stream_timeout = "1h"
+plugins.auth = { providers = ["ward"] }
+
+[[clusters]]
+name = "crate"
+endpoints = [{ address = "127.0.0.1:18085" }]
+[[routes]]
+name = "crate"
+match = { hosts = ["crate.localhost"], prefix = "/v1/files" }
+cluster = "crate"
+stream_timeout = "1h"
+plugins.auth = { providers = ["ward"] }
+
+[[clusters]]
+name = "murmur"
+endpoints = [{ address = "127.0.0.1:18086" }]
+[[routes]]
+name = "murmur"
+match = { hosts = ["murmur.localhost"], prefix = "/v1/feed" }
+cluster = "murmur"
+stream_timeout = "1h"
+plugins.auth = { providers = ["ward"] }

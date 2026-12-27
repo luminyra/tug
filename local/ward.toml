@@ -1,0 +1,26 @@
+issuer = "http://localhost:18080"
+admin_token = "{{secret "admin_token"}}"
+[http]
+addr = "127.0.0.1:18080"
+[grpc]
+addr = "127.0.0.1:19080"
+[internal]
+addr = "127.0.0.1:19180"
+[database]
+url = "postgres://ward:ward@127.0.0.1:5432/ward?sslmode=disable"
+[redis]
+url = "redis://127.0.0.1:6379/0"
+[nats]
+url = "nats://127.0.0.1:4222"
+[smtp]
+addr = "127.0.0.1:1025"
+security = "none"
+from = "Ward <no-reply@example.test>"
+[factors]
+encryption_keys = "{{secret "ward_factors"}}"
+# coffer and atoll ask here who calls them.
+[authz]
+enabled = true
+[tokens]
+signing_keys = '''
+{{signingKey}}'''
