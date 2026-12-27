@@ -17,6 +17,7 @@ import (
 	"io"
 	"io/fs"
 	"net"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -48,11 +49,19 @@ type process struct {
 	Hash string `json:"hash"` // of its binary, arguments and configuration
 }
 
-func newLocal(p *project, out io.Writer) (*local, error) {
+// localProject locates the process records without opening the secret store.
+func localProject(p *project, out io.Writer) (*local, error) {
 	if len(p.Services) == 0 {
 		return nil, fmt.Errorf("%s lists no services; see \"Run a project on your machine\" in tug's README", filepath.Join(p.root, projectFile))
 	}
-	l := &local{project: p, dir: filepath.Join(p.root, ".tug"), values: map[string]string{}, out: out}
+	return &local{project: p, dir: filepath.Join(p.root, ".tug"), values: map[string]string{}, out: out}, nil
+}
+
+func newLocal(p *project, out io.Writer) (*local, error) {
+	l, err := localProject(p, out)
+	if err != nil {
+		return nil, err
+	}
 	data, err := os.ReadFile(filepath.Join(l.dir, "secrets.json"))
 	if errors.Is(err, fs.ErrNotExist) {
 		return l, nil
@@ -501,4 +510,40 @@ func (l *local) ps() error {
 	}
 	fmt.Fprintf(l.out, "Logs, and the configurations that tug wrote, are in %s/<service>.\n", l.dir)
 	return nil
+}
+
+// snapshot exports an allowlist of service fields. In particular a configured
+// address may carry credentials, a private path or a signed query.
+func (l *local) snapshot() error {
+	type entry struct {
+		Name    string   `json:"name"`
+		PID     int      `json:"pid"`
+		Address string   `json:"address,omitempty"`
+		After   []string `json:"after,omitempty"`
+	}
+	services := make([]entry, 0, len(l.Services))
+	for _, name := range l.names() {
+		s := l.Services[name]
+		item := entry{Name: name, Address: origin(s.Address), After: s.After}
+		if p := l.running(name); p != nil {
+			item.PID = p.PID
+		}
+		services = append(services, item)
+	}
+	return json.NewEncoder(l.out).Encode(struct {
+		ObservedAt time.Time `json:"observedAt"`
+		Services   []entry   `json:"services"`
+	}{ObservedAt: time.Now().UTC(), Services: services})
+}
+
+func origin(address string) string {
+	u, err := url.Parse(address)
+	if err != nil || u.Hostname() == "" {
+		return ""
+	}
+	switch u.Scheme {
+	case "http", "https", "ws", "wss":
+		return u.Scheme + "://" + u.Host
+	}
+	return ""
 }

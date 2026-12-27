@@ -36,8 +36,9 @@ const usage = `tug runs, deploys and releases Go services and modules.
   tug down [service...]
         Stop them. The containers go on.
 
-  tug ps
+  tug ps [-json]
         List them, and where they are reached.
+        With -json, print a snapshot of local processes and their dependencies.
 
   tug deploy <service>[,<service>...] [version] <host> [-yes]
         Run a service on a host, which ssh reaches as root or as a user with
@@ -122,9 +123,12 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		}
 		return release(ctx, w, names[0], names[1], *yes, *jobs, out)
 	case "deploy", "up", "down", "ps":
-		yes := false
+		var yes, asJSON bool
 		if args[0] == "deploy" {
 			flags.BoolVar(&yes, "yes", false, "")
+		}
+		if args[0] == "ps" {
+			flags.BoolVar(&asJSON, "json", false, "")
 		}
 		names, err := parse(flags, args[1:])
 		if err != nil {
@@ -150,6 +154,16 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 			}
 			return deploy(ctx, p, strings.Split(services, ","), version, host, yes, out)
 		}
+		if args[0] == "ps" && len(names) != 0 {
+			return fmt.Errorf("%w: ps takes no arguments", errUsage)
+		}
+		if asJSON {
+			l, err := localProject(p, out)
+			if err != nil {
+				return err
+			}
+			return l.snapshot()
+		}
 		l, err := newLocal(p, out)
 		if err != nil {
 			return err
@@ -159,8 +173,6 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 			return l.up(ctx, names)
 		case args[0] == "down":
 			return l.down(names)
-		case len(names) != 0:
-			return fmt.Errorf("%w: ps takes no arguments", errUsage)
 		}
 		return l.ps()
 	}

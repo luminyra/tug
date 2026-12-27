@@ -43,12 +43,24 @@ Without `args`, a service gets those of the `CMD` in the repository's `Dockerfil
 tug up                 # all services
 tug up shop-card       # this one, and those it comes after
 tug ps                 # which run, and where they are reached
+tug ps -json           # read-only snapshot for deck
 tug down               # stop them; the containers go on
 ```
 
 `tug up` starts the containers, builds the services from the working copy, uncommitted changes included, and waits until each says that it is ready. For one that does not, it prints the end of its log. Run it again after a change: it restarts the services whose binary or configuration changed, and leaves the others alone. They go on when the terminal closes, but do not come back by themselves after a crash or a reboot. It works on macOS and Linux.
 
 Logs are in `.tug/<service>/log` at the root of the project. `.tug` ignores itself in git.
+
+For the Tug page in deck, run `tug ps -json` on the machine that runs the project. The output has a UTC `observedAt` time and a `services` list with each service's `name`, `pid` (zero if no matching process was found), optional `after` dependencies and optional HTTP or WebSocket origin in `address`. It omits credentials, paths, query strings, fragments, arguments and logs. It does not read the secret store. A running process alone does not establish readiness.
+
+To keep the snapshot current, run the following periodically in the project directory as the account that runs Fleet. Set `FLEET_TUG_SNAPSHOT` to the same absolute file path in a private directory for both the exporter and Fleet. The rename lets readers see a complete snapshot even during a refresh.
+
+```sh
+umask 077
+file=$(mktemp "${FLEET_TUG_SNAPSHOT:?set the snapshot path}.XXXXXX") || exit 1
+trap 'rm -f "$file"' EXIT
+tug ps -json > "$file" && mv "$file" "$FLEET_TUG_SNAPSHOT"
+```
 
 **Configurations with secrets.** Instead of `config`, a service may have a `template`, from which tug writes `.tug/<service>/<service>.toml` once. It keeps your edits; delete the file to get a new one. Templates are Go's [text/template](https://pkg.go.dev/text/template) with
 

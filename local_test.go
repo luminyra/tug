@@ -2,12 +2,14 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/BurntSushi/toml"
 )
@@ -147,6 +149,17 @@ func TestUp(t *testing.T) {
 		t.Errorf("git sees the secrets:\n%s", changed)
 	}
 	auth, card := pid("auth"), pid("x-card")
+	snapshot, err := f.run("ps", "-json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result struct{ Services []process }
+	if err := json.Unmarshal([]byte(snapshot), &result); err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Services) != 3 || result.Services[0].PID != auth {
+		t.Fatalf("wrong running process in %s", snapshot)
+	}
 
 	up()
 	contains(t, f.read(l.in("own", "log")), "args [-config "+filepath.Join(l.root, "deploy/own.toml")+"]")
@@ -306,5 +319,40 @@ func TestLuminyraExample(t *testing.T) {
 			}
 			used[value] = name
 		}
+	}
+}
+
+func TestSnapshot(t *testing.T) {
+	f := newFixture(t)
+	f.write(filepath.Join(f.work, projectFile), `[services.web]
+address = "https://user:secret@shop.example:8443/private?key=secret#other"
+after = ["auth"]
+args = ["serve"]
+config = "private.toml"
+[services.auth]
+address = "file:///private"
+`)
+	// A monitoring process need not be able to read the secrets.
+	f.write(filepath.Join(f.work, ".tug/secrets.json"), "{")
+	f.write(filepath.Join(f.work, ".tug/auth/process.json"), `{"pid":1,"hash":"private"}`)
+	out, err := f.run("ps", "-json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var report struct {
+		ObservedAt time.Time       `json:"observedAt"`
+		Services   json.RawMessage `json:"services"`
+	}
+	decoder := json.NewDecoder(strings.NewReader(out))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&report); err != nil || report.ObservedAt.IsZero() {
+		t.Fatalf("invalid snapshot %q: %v", out, err)
+	}
+	want := `[{"name":"auth","pid":0},{"name":"web","pid":0,"address":"https://shop.example:8443","after":["auth"]}]`
+	if string(report.Services) != want {
+		t.Errorf("services = %s, want %s", report.Services, want)
+	}
+	if _, err := f.run("ps", "-json", "web"); !errors.Is(err, errUsage) {
+		t.Errorf("ps -json accepted a service: %v", err)
 	}
 }
