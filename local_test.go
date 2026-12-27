@@ -3,24 +3,23 @@ package main
 import (
 	"bytes"
 	"errors"
-	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/BurntSushi/toml"
 )
 
-// fakeService gets ready as srv's services do, and as ward answers the calls
-// of tug's.
+// fakeService gets ready as srv's services do.
 const fakeService = `package main
 
 import (
 	"fmt"
 	"net"
-	"net/http"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"syscall"
 )
 
@@ -28,16 +27,6 @@ func main() {
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, syscall.SIGTERM)
 	fmt.Println("args", os.Args[1:])
-	if filepath.Base(os.Args[0]) == "ward" {
-		http.HandleFunc("POST /v1/apps", func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, "{\"appId\":\"app-1\"}") })
-		http.HandleFunc("GET /v1/apps/app-1", func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, "{}") })
-		http.HandleFunc("POST /v1/apps/app-1/secretKeys", func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, "{\"secret\":\"sk_1\"}") })
-		l, err := net.Listen("tcp", os.Getenv("FAKE_WARD"))
-		if err != nil {
-			panic(err)
-		}
-		go http.Serve(l, nil)
-	}
 	conn, err := net.Dial("unixgram", os.Getenv("NOTIFY_SOCKET"))
 	if err != nil {
 		panic(err)
@@ -47,45 +36,73 @@ func main() {
 }
 `
 
-func withPlatform(t *testing.T) (*fixture, *local, *bytes.Buffer) {
+const projectText = `compose = "deploy/compose.yaml"
+
+[services.auth]
+template = "deploy/auth.toml"
+address = "http://127.0.0.1:1"
+setup = "deploy/setup.sh"
+
+[services.x-card]
+package = "cmd/card"
+args = ["serve", "-config", "{config}"]
+template = "deploy/card.toml"
+after = ["auth"]
+
+[services.own]
+config = "deploy/own.toml"
+`
+
+// withProject is a repository with three services.
+func withProject(t *testing.T) (*fixture, *local) {
 	f := newFixture(t)
 	docker := filepath.Join(f.root, "bin", "docker")
 	f.write(docker, "#!/bin/sh\necho \"$*\" >>\""+f.root+"/docker.log\"\n")
 	if err := os.Chmod(docker, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"ward", "weir"} {
-		f.write(filepath.Join(f.dir(name), "go.mod"), "module example.test/x/"+name+"\n\ngo 1.27\n")
-		f.write(filepath.Join(f.dir(name), "cmd", name, "main.go"), fakeService)
-	}
-	f.write(filepath.Join(f.dir("weir"), "Dockerfile"), "CMD [\"serve\", \"-config\", \"/etc/weir/weir.toml\"]\n")
-	f.write(filepath.Join(f.work, "go.work"), "go 1.27\n\nuse (\n\t./ward\n\t./weir\n)\n")
-	free, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
+	if err := os.Remove(filepath.Join(f.work, "go.work")); err != nil {
 		t.Fatal(err)
 	}
-	address := free.Addr().String()
-	free.Close()
-	t.Setenv("FAKE_WARD", address)
-	var out bytes.Buffer
-	l := f.local(&out, address)
+	for name, text := range map[string]string{
+		"go.mod":           "module example.test/x/shop\n\ngo 1.27\n",
+		"cmd/auth/main.go": fakeService,
+		"cmd/card/main.go": fakeService,
+		"cmd/own/main.go":  fakeService,
+		projectFile:        projectText,
+		"deploy/auth.toml": "token = '{{secret \"admin_token\"}}'\nkey = \"\"\"\n{{ecKey \"signing_key\"}}\"\"\"\n",
+		"deploy/card.toml": "app = '{{value \"app\"}}'\ndir = '{{dir}}'\n",
+		"deploy/own.toml":  "mine = true\n",
+		"deploy/setup.sh":  "[ -n \"$TUG_ADMIN_TOKEN\" ] || exit 1\necho \"app=${TUG_APP:-app}1\"\n",
+	} {
+		f.write(filepath.Join(f.work, name), text)
+	}
+	f.git(f.work, "init", "--quiet")
+	l := f.local()
 	t.Cleanup(func() {
-		for _, s := range localServices {
-			if err := l.stop(s.name); err != nil {
+		for _, name := range l.names() {
+			if err := l.stop(name); err != nil {
 				t.Error(err)
 			}
 		}
 	})
-	return f, l, &out
+	return f, l
 }
 
-func (f *fixture) local(out *bytes.Buffer, ward string) *local {
+func (f *fixture) local() *local {
 	f.Helper()
-	l, err := newLocal(f.work, out)
+	root, err := findRoot(f.work)
 	if err != nil {
 		f.Fatal(err)
 	}
-	l.ward = "http://" + ward
+	p, err := readProject(root)
+	if err != nil {
+		f.Fatal(err)
+	}
+	l, err := newLocal(p, new(bytes.Buffer))
+	if err != nil {
+		f.Fatal(err)
+	}
 	return l
 }
 
@@ -99,7 +116,7 @@ func (f *fixture) read(file string) string {
 }
 
 func TestUp(t *testing.T) {
-	f, l, out := withPlatform(t)
+	f, l := withProject(t)
 	pid := func(name string) int {
 		t.Helper()
 		p := l.running(name)
@@ -108,71 +125,69 @@ func TestUp(t *testing.T) {
 		}
 		return p.PID
 	}
-	up := func(names ...string) {
+	up := func(args ...string) string {
 		t.Helper()
-		// Each command reads what the one before it kept.
-		l = f.local(out, strings.TrimPrefix(l.ward, "http://"))
-		if err := l.up(t.Context(), names); err != nil {
-			t.Fatal(err)
+		out, err := f.run(append([]string{"up"}, args...)...)
+		if err != nil {
+			t.Fatalf("%v\n%s", err, out)
 		}
+		return out
 	}
 
-	up()
-	contains(t, f.read(filepath.Join(f.root, "docker.log")), "compose up --detach --wait")
-	contains(t, f.read(filepath.Join(f.work, "compose.yaml")), "postgres:")
-	contains(t, f.read(l.in("weir", "weir.toml")), `"app-1" = "sk_1"`)
-	contains(t, f.read(l.in("weir", "log")), "args [serve -config "+l.in("weir", "weir.toml")+"]")
-	contains(t, f.read(l.in("ward", "ward.toml")), "BEGIN PRIVATE KEY", l.secrets["admin_token"])
+	// Those that it comes after start with it, and before it.
+	contains(t, up("x-card"), "Building auth, x-card\n", "x-card  pid ", "own     stopped", "http://127.0.0.1:1\n")
+	contains(t, f.read(filepath.Join(f.root, "docker.log")), "compose --file deploy/compose.yaml up --detach --wait")
+	contains(t, f.read(l.in("auth", "auth.toml")), "BEGIN PRIVATE KEY", f.local().values["admin_token"])
+	contains(t, f.read(l.in("x-card", "x-card.toml")), "app = 'app1'", l.in("x-card"))
+	contains(t, f.read(l.in("x-card", "log")), "args [serve -config "+l.in("x-card", "x-card.toml")+"]")
 	if info, err := os.Stat(filepath.Join(l.dir, "secrets.json")); err != nil || info.Mode().Perm() != 0o600 {
 		t.Errorf("secrets.json: %v, %v", info, err)
 	}
-	ward, weir := pid("ward"), pid("weir")
+	if changed := f.git(f.work, "status", "--porcelain"); strings.Contains(changed, ".tug") {
+		t.Errorf("git sees the secrets:\n%s", changed)
+	}
+	auth, card := pid("auth"), pid("x-card")
 
-	f.write(filepath.Join(f.work, "compose.yaml"), "mine")
-	up("weir")
-	if pid("ward") != ward || pid("weir") != weir {
+	up()
+	contains(t, f.read(l.in("own", "log")), "args [-config "+filepath.Join(l.root, "deploy/own.toml")+"]")
+	if pid("auth") != auth || pid("x-card") != card {
 		t.Error("services that did not change were restarted")
 	}
-	if f.read(filepath.Join(f.work, "compose.yaml")) != "mine" {
-		t.Error("compose.yaml was replaced")
+	if f.local().values["app"] != "app11" {
+		t.Error("the setup script does not get what it printed before")
 	}
 
-	f.write(l.in("weir", "weir.toml"), "edited = true\n")
+	own := pid("own")
+	f.write(l.in("x-card", "x-card.toml"), "edited = true\n")
+	f.write(filepath.Join(f.work, "deploy/own.toml"), "mine = false\n")
 	up()
-	if pid("ward") != ward || pid("weir") == weir {
+	if pid("auth") != auth || pid("x-card") == card || pid("own") == own {
 		t.Error("a new configuration has to restart its service alone")
 	}
-	contains(t, f.read(l.in("weir", "weir.toml")), "edited")
+	contains(t, f.read(l.in("x-card", "x-card.toml")), "edited")
 
-	weir = pid("weir")
-	f.write(filepath.Join(f.dir("weir"), "cmd/weir/main.go"), "package main\n\nfunc main() { panic(\"boom\") }\n")
-	err := l.up(t.Context(), nil)
+	main := filepath.Join(f.work, "cmd/card/main.go")
+	f.write(main, "package main\n\nfunc main() { panic(\"boom\") }\n")
+	out, err := f.run("up")
 	if err == nil {
 		t.Fatal("a service that exits is no error")
 	}
-	contains(t, err.Error(), "weir exited", "boom")
-	if l.running("weir") != nil || pid("ward") != ward {
-		t.Error("weir runs, or ward was restarted")
-	}
-	f.write(filepath.Join(f.dir("weir"), "cmd/weir/main.go"), "package main\n\nfunc main() { x }\n")
-	if err := l.up(t.Context(), nil); err == nil || !strings.Contains(err.Error(), "weir: go build") {
+	contains(t, err.Error(), "x-card: it exited", "boom")
+	contains(t, out, "x-card  stopped", "auth    pid ")
+	f.write(main, "package main\n\nfunc main() { x }\n")
+	if _, err := f.run("up"); err == nil || !strings.Contains(err.Error(), "x-card: go build") {
 		t.Errorf("err = %v, want the compiler's", err)
 	}
 
-	list, err := f.run("ps")
-	if err != nil {
+	if out, err = f.run("down"); err != nil {
 		t.Fatal(err)
 	}
-	contains(t, list, "ward     pid ", "weir     stopped")
-	if list, err = f.run("down"); err != nil {
-		t.Fatal(err)
-	}
-	contains(t, list, "ward     stopped")
+	contains(t, out, "auth    stopped", "own     stopped")
 }
 
 func TestUpRefuses(t *testing.T) {
-	f, l, _ := withPlatform(t)
-	for _, args := range [][]string{{"up", "gone"}, {"down", "gone"}, {"ps", "ward"}, {"up", "-x"}} {
+	f, l := withProject(t)
+	for _, args := range [][]string{{"up", "gone"}, {"down", "gone"}, {"ps", "auth"}, {"up", "-x"}} {
 		if _, err := f.run(args...); !errors.Is(err, errUsage) {
 			t.Errorf("%q: err = %v", args, err)
 		}
@@ -187,11 +202,15 @@ func TestUpRefuses(t *testing.T) {
 		}
 	}
 	unlock()
-
-	// The app is gone from ward, as with a new database.
-	l.secrets["app"], l.secrets["app_key"] = "app-2", "sk_2"
-	if err := l.up(t.Context(), nil); err == nil || !strings.Contains(err.Error(), "does not have the app") {
-		t.Errorf("err = %v, want that ward lacks the app", err)
+	for script, want := range map[string]string{
+		"echo no luck >&2; exit 1": "no luck",
+		"echo hello":               "not name=value",
+		"true":                     "no setup script printed app=",
+	} {
+		f.write(filepath.Join(f.work, "deploy/setup.sh"), script)
+		if _, err := f.run("up", "x-card"); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("setup %q: err = %v, want %q", script, err, want)
+		}
 	}
 	f.write(filepath.Join(l.dir, "secrets.json"), "{")
 	if _, err := f.run("ps"); err == nil {
@@ -201,42 +220,91 @@ func TestUpRefuses(t *testing.T) {
 
 // Another process may have the ID of a service that ended.
 func TestRunningChecksCommand(t *testing.T) {
-	f, l, _ := withPlatform(t)
-	f.write(l.in("ward", "process.json"), `{"pid":1}`)
-	if l.running("ward") != nil {
-		t.Error("process 1 passes for ward")
+	f, l := withProject(t)
+	f.write(l.in("auth", "process.json"), `{"pid":1}`)
+	if l.running("auth") != nil {
+		t.Error("process 1 passes for auth")
 	}
 }
 
-func TestLocalConfigurations(t *testing.T) {
-	f, l, _ := withPlatform(t)
-	l.secrets["app"], l.secrets["app_key"] = "app-1", "sk_1"
+func TestReadProject(t *testing.T) {
+	f := newFixture(t)
+	for text, want := range map[string]string{
+		"[services.a]\nafter = [\"b\"]\n[services.b]\nafter = [\"a\"]\n": "circle",
+		"[services.a]\nafter = [\"c\"]\n":                                "not a service here",
+		"[services.a]\nadress = \"x\"\n":                                 "unknown setting services.a.adress",
+		"[services.a]\nconfig = \"/etc/a.toml\"\n":                       "inside the project",
+		"[services.a]\nconfig = \"a\"\ntemplate = \"b\"\n":               "both config and template",
+		"[services.a]\nargs = [\"a b\"]\n":                               "cannot pass",
+		"[services.A]\n":                                                 "not the name",
+		"[services":                                                      projectFile,
+		"":                                                               "lists no services",
+	} {
+		f.write(filepath.Join(f.work, projectFile), text)
+		if _, err := f.run("ps"); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: err = %v, want %q", text, err, want)
+		}
+	}
+}
+
+func TestFindRoot(t *testing.T) {
+	f := newFixture(t)
+	root, err := filepath.EvalSymlinks(f.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.write(filepath.Join(root, "alone/.git/x"), "")
+	f.write(filepath.Join(root, "alone/cmd/x"), "")
+	f.write(filepath.Join(root, "work/repo/.git/x"), "")
+	f.write(filepath.Join(root, "work/own/"+projectFile), "")
+	for from, want := range map[string]string{"alone/cmd": "alone", "work/repo": "work", "work/own": "work/own"} {
+		t.Chdir(filepath.Join(root, from))
+		if got, err := findRoot(""); err != nil || got != filepath.Join(root, want) {
+			t.Errorf("from %s: %q, %v", from, got, err)
+		}
+	}
+	t.Chdir(root)
+	if got, err := findRoot(""); err == nil {
+		t.Errorf("found %s", got)
+	}
+}
+
+// The example for the Luminyra workspace has no two services on one port.
+func TestLuminyraExample(t *testing.T) {
+	f := newFixture(t)
+	if err := os.CopyFS(filepath.Join(f.work, "tug/examples/luminyra"), os.DirFS("examples/luminyra")); err != nil {
+		t.Fatal(err)
+	}
+	f.write(filepath.Join(f.work, projectFile), f.read("examples/luminyra/tug.toml"))
+	l := f.local()
+	l.values["app"], l.values["app_key"] = "app-1", "sk_1"
 	used := map[string]string{}
-	for _, s := range localServices {
-		if err := os.MkdirAll(l.in(s.name), 0o700); err != nil {
+	for _, name := range l.names() {
+		if err := os.MkdirAll(l.in(name), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if err := l.configure(s.name); err != nil {
+		if err := l.configure(l.Services[name]); err != nil {
 			t.Fatal(err)
 		}
-		text := f.read(l.in(s.name, s.name+".toml"))
-		_, port, _ := strings.Cut(strings.SplitN(s.address, "://", 2)[1], ":")
-		contains(t, text, "127.0.0.1:"+port)
+		text := f.read(l.in(name, name+".toml"))
+		var settings map[string]any
+		if _, err := toml.Decode(text, &settings); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+		address := l.Services[name].Address
+		contains(t, text, "127.0.0.1"+address[strings.LastIndex(address, ":"):]+`"`)
 		for line := range strings.Lines(text) {
 			key, value, _ := strings.Cut(strings.TrimSpace(line), " = ")
-			switch key {
-			case "addr", "address", "listen", "tcp", "ws":
-				if s.name != "ward" && value == `"127.0.0.1:19080"` {
-					continue // ward's, which bell, lark and weir call
-				}
-				if !strings.HasPrefix(value, `"127.0.0.1:`) {
-					continue
-				}
-				if other := used[value]; other != "" {
-					t.Errorf("%s and %s both listen on %s", other, s.name, value)
-				}
-				used[value] = s.name
+			if !slices.Contains([]string{"addr", "address", "listen", "tcp", "ws"}, key) || !strings.HasPrefix(value, `"127.0.0.1:`) {
+				continue
 			}
+			if value == `"127.0.0.1:19080"` && name != "ward" || value == `"127.0.0.1:1025"` {
+				continue // ward's, which others call, and Mailpit's
+			}
+			if other := used[value]; other != "" {
+				t.Errorf("%s and %s both listen on %s", other, name, value)
+			}
+			used[value] = name
 		}
 	}
 }

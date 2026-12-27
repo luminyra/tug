@@ -12,7 +12,7 @@ address = "127.0.0.1:19194"
 secret = "{{secret "identity"}}"
 [[auth.providers]]
 name = "ward"
-ward = { issuer = "http://localhost:18080", apps = ["{{app}}"], jwks = { allow_http = true } }
+ward = { issuer = "http://localhost:18080", apps = ["{{value "app"}}"], jwks = { allow_http = true } }
 [[clusters]]
 name = "pier-tcp"
 endpoints = [{ address = "127.0.0.1:17001" }]

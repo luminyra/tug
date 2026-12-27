@@ -8,7 +8,6 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
-	"embed"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -18,10 +17,10 @@ import (
 	"io"
 	"io/fs"
 	"net"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -30,42 +29,17 @@ import (
 	"time"
 )
 
-// localFiles has the configuration that each service starts with on this
-// machine, and the containers they need.
-//
-//go:embed local
-var localFiles embed.FS
-
-// localServices are the services that tug up knows, and where each is reached.
-// The others look their callers up at ward, so it starts first.
-var localServices = []struct{ name, address string }{
-	{"ward", "http://localhost:18080"},
-	{"bell", "http://127.0.0.1:18081"},
-	{"till", "http://127.0.0.1:18082"},
-	{"coffer", "http://127.0.0.1:18083"},
-	{"mast", "http://127.0.0.1:18084"},
-	{"crate", "http://127.0.0.1:18085"},
-	{"murmur", "http://127.0.0.1:18086"},
-	{"lark", "http://127.0.0.1:18087"},
-	{"weir", "http://127.0.0.1:18088"},
-	{"atoll", "http://127.0.0.1:18089"},
-	{"berth", "http://127.0.0.1:18090"},
-	{"pier", "ws://127.0.0.1:18093"},
-	{"quay", "http://127.0.0.1:18000"},
-}
-
 const (
 	readyTimeout = 90 * time.Second // as systemd has it
 	stopTimeout  = 40 * time.Second // the services give themselves 30
 )
 
-// local is the services of a workspace on this machine.
+// local is the services of a project on this machine.
 type local struct {
-	root    string
-	dir     string // .tug in the workspace
-	ward    string // where ward answers
-	secrets map[string]string
-	out     io.Writer
+	*project
+	dir    string            // .tug in the project
+	values map[string]string // secrets, and what setup scripts told
+	out    io.Writer
 }
 
 // process is what tug keeps of a service it started.
@@ -74,13 +48,11 @@ type process struct {
 	Hash string `json:"hash"` // of its binary, arguments and configuration
 }
 
-func newLocal(root string, out io.Writer) (*local, error) {
-	// go finds the modules of go.work by their real paths.
-	root, err := filepath.EvalSymlinks(root)
-	if err != nil {
-		return nil, err
+func newLocal(p *project, out io.Writer) (*local, error) {
+	if len(p.Services) == 0 {
+		return nil, fmt.Errorf("%s lists no services; see \"Run a project on your machine\" in tug's README", filepath.Join(p.root, projectFile))
 	}
-	l := &local{root: root, dir: filepath.Join(root, ".tug"), ward: localServices[0].address, secrets: map[string]string{}, out: out}
+	l := &local{project: p, dir: filepath.Join(p.root, ".tug"), values: map[string]string{}, out: out}
 	data, err := os.ReadFile(filepath.Join(l.dir, "secrets.json"))
 	if errors.Is(err, fs.ErrNotExist) {
 		return l, nil
@@ -88,7 +60,7 @@ func newLocal(root string, out io.Writer) (*local, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := json.Unmarshal(data, &l.secrets); err != nil {
+	if err := json.Unmarshal(data, &l.values); err != nil {
 		return nil, fmt.Errorf("%s: %w", filepath.Join(l.dir, "secrets.json"), err)
 	}
 	return l, nil
@@ -98,76 +70,123 @@ func (l *local) in(name string, file ...string) string {
 	return filepath.Join(append([]string{l.dir, name}, file...)...)
 }
 
-// pick returns the named services in the order they start in, or without
-// names all that the workspace has.
+// pick checks the names of services, and returns all without any.
 func (l *local) pick(names []string) ([]string, error) {
-	var picked []string
-	for _, s := range localServices {
-		if len(names) == 0 {
-			if _, err := os.Stat(filepath.Join(l.root, s.name, "cmd", s.name)); err == nil {
-				picked = append(picked, s.name)
-			}
-		} else if slices.Contains(names, s.name) {
-			picked = append(picked, s.name)
-		}
-	}
 	for _, name := range names {
-		if !slices.Contains(picked, name) {
-			return nil, fmt.Errorf("%w: tug has no local configuration for %q", errUsage, name)
+		if l.Services[name] == nil {
+			return nil, fmt.Errorf("%w: %s has no service %q", errUsage, projectFile, name)
 		}
 	}
-	return picked, nil
+	if len(names) == 0 {
+		return l.names(), nil
+	}
+	return names, nil
 }
 
-// up builds services from their working copies and runs them on this machine.
-// Those that run already are replaced if their code or configuration changed.
+// up builds services from the working copy and runs them on this machine,
+// with those they come after. Those that run already are replaced if their
+// code or configuration changed.
 func (l *local) up(ctx context.Context, names []string) error {
 	names, err := l.pick(names)
 	if err != nil {
 		return err
 	}
-	if !slices.Contains(names, "ward") {
-		names = append([]string{"ward"}, names...)
+	waves, err := l.waves(names)
+	if err != nil {
+		return err
 	}
 	unlock, err := l.lock()
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	if err := l.containers(ctx); err != nil {
-		return err
-	}
-
-	fmt.Fprintf(l.out, "Building %s\n", strings.Join(names, ", "))
-	built := make([]error, len(names))
-	each(4, names, func(i int, name string) { built[i] = l.build(ctx, name) })
-	if err := errors.Join(built...); err != nil {
-		return err
-	}
-	if err := l.start(ctx, "ward"); err != nil {
-		return err
-	}
-	if err := l.demoApp(ctx); err != nil {
-		return err
-	}
-	rest := names[1:]
-	// The configurations share secrets, so they are written one at a time.
-	for _, name := range rest {
-		if err := l.configure(name); err != nil {
+	if l.Compose != "" {
+		fmt.Fprintf(l.out, "Starting the containers of %s\n", l.Compose)
+		if _, err := output(ctx, l.root, "docker", "compose", "--file", l.Compose, "up", "--detach", "--wait", "--quiet-pull"); err != nil {
 			return err
 		}
 	}
-	started := make([]error, len(rest))
-	each(len(rest)+1, rest, func(i int, name string) { started[i] = l.start(ctx, name) })
-	if err := l.ps(); err != nil {
+
+	all := slices.Concat(waves...)
+	names = nil
+	for _, s := range all {
+		names = append(names, s.name)
+	}
+	fmt.Fprintf(l.out, "Building %s\n", strings.Join(names, ", "))
+	built := make([]error, len(all))
+	each(4, all, func(i int, s *service) { built[i] = l.build(ctx, s) })
+	if err := errors.Join(built...); err != nil {
 		return err
 	}
-	return errors.Join(started...)
+	for _, wave := range waves {
+		if err = l.startAll(ctx, wave); err != nil {
+			break // the next ones need these
+		}
+	}
+	return errors.Join(l.ps(), err)
 }
+
+func (l *local) startAll(ctx context.Context, wave []*service) error {
+	// The configurations share secrets, so they are written one at a time.
+	for _, s := range wave {
+		if err := l.configure(s); err != nil {
+			return fmt.Errorf("%s: %w", s.name, err)
+		}
+	}
+	started := make([]error, len(wave))
+	each(len(wave), wave, func(i int, s *service) {
+		if err := l.start(ctx, s); err != nil {
+			started[i] = fmt.Errorf("%s: %w", s.name, err)
+		}
+	})
+	if err := errors.Join(started...); err != nil {
+		return err
+	}
+	for _, s := range wave {
+		if err := l.setup(ctx, s); err != nil {
+			return fmt.Errorf("%s: %w", s.name, err)
+		}
+	}
+	return nil
+}
+
+// setup runs the script of a service that is ready. The script has every
+// value in a variable, such as TUG_ADMIN_TOKEN for admin_token, and prints
+// new ones as name=value for the configurations of the services after it.
+func (l *local) setup(ctx context.Context, s *service) error {
+	if s.Setup == "" {
+		return nil
+	}
+	cmd := command(ctx, l.root, "sh", s.Setup)
+	for name, value := range l.values {
+		cmd.Env = append(cmd.Env, "TUG_"+strings.ToUpper(name)+"="+value)
+	}
+	var stdout, stderr strings.Builder
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("%s: %w\n%s", s.Setup, err, strings.TrimSpace(stderr.String()))
+	}
+	for line := range strings.Lines(stdout.String()) {
+		name, value, ok := strings.Cut(strings.TrimSpace(line), "=")
+		if !ok || !valueName.MatchString(name) {
+			return fmt.Errorf("%s printed a line that is not name=value", s.Setup)
+		}
+		if err := l.keep(name, value); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+var valueName = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 
 // lock keeps two commands from changing the same services at once.
 func (l *local) lock() (unlock func() error, err error) {
 	if err := os.MkdirAll(l.dir, 0o700); err != nil {
+		return nil, err
+	}
+	// It has secrets, and the project may be a repository.
+	if err := os.WriteFile(filepath.Join(l.dir, ".gitignore"), []byte("*\n"), 0o600); err != nil {
 		return nil, err
 	}
 	file, err := os.OpenFile(filepath.Join(l.dir, "lock"), os.O_CREATE|os.O_RDWR, 0o600)
@@ -180,53 +199,42 @@ func (l *local) lock() (unlock func() error, err error) {
 	return file.Close, nil
 }
 
-// containers starts what the services need, with the workspace's
-// compose.yaml, which tug writes if there is none.
-func (l *local) containers(ctx context.Context) error {
-	file := filepath.Join(l.root, "compose.yaml")
-	if _, err := os.Stat(file); errors.Is(err, fs.ErrNotExist) {
-		data, err := localFiles.ReadFile("local/compose.yaml")
-		if err != nil {
-			return err
-		}
-		if err := os.WriteFile(file, data, 0o644); err != nil {
-			return err
-		}
-		fmt.Fprintf(l.out, "Wrote %s\n", file)
-	}
-	fmt.Fprintln(l.out, "Starting the containers of compose.yaml")
-	_, err := output(ctx, l.root, "docker", "compose", "up", "--detach", "--wait", "--quiet-pull")
-	return err
-}
-
-// build compiles the working copy of a service against those of its
-// libraries that go.work lists.
-func (l *local) build(ctx context.Context, name string) error {
-	if err := os.MkdirAll(l.in(name), 0o700); err != nil {
+// build compiles the working copy of a service, against the modules that the
+// project's go.work lists, if it has one.
+func (l *local) build(ctx context.Context, s *service) error {
+	if err := os.MkdirAll(l.in(s.name), 0o700); err != nil {
 		return err
 	}
-	cmd := command(ctx, filepath.Join(l.root, name), "go", "build", "-trimpath", "-buildvcs=false", "-o", l.in(name, name+".new"), "./cmd/"+name)
-	cmd.Env = append(cmd.Env, "GOWORK="+filepath.Join(l.root, "go.work"), "CGO_ENABLED=0")
+	binary := l.in(s.name, s.name)
+	cmd := command(ctx, filepath.Join(l.root, s.Package), "go", "build", "-trimpath", "-buildvcs=false", "-o", binary+".new", ".")
+	cmd.Env = append(cmd.Env, "GOWORK="+goWork(l.root), "CGO_ENABLED=0")
 	if text, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("%s: go build: %w\n%s", name, err, text)
+		return fmt.Errorf("%s: go build: %w\n%s", s.name, err, text)
 	}
-	return os.Rename(l.in(name, name+".new"), l.in(name, name))
+	return os.Rename(binary+".new", binary)
 }
 
-// configure writes the configuration of a service, unless it has one: then it
-// may have been edited.
-func (l *local) configure(name string) error {
-	file := l.in(name, name+".toml")
-	if _, err := os.Stat(file); !errors.Is(err, fs.ErrNotExist) {
+// config is where the configuration of a service is.
+func (l *local) config(s *service) string {
+	if s.Config != "" {
+		return filepath.Join(l.root, s.Config)
+	}
+	return l.in(s.name, s.name+".toml")
+}
+
+// configure writes the configuration of a service from its template, unless
+// it is there: then it may have been edited.
+func (l *local) configure(s *service) error {
+	file := l.config(s)
+	if _, err := os.Stat(file); !errors.Is(err, fs.ErrNotExist) || s.Template == "" {
 		return err
 	}
-	t, err := template.New(name+".toml").Funcs(template.FuncMap{
-		"secret":     l.secret,
-		"signingKey": l.signingKey,
-		"app":        func() string { return l.secrets["app"] },
-		"appKey":     func() string { return l.secrets["app_key"] },
-		"dir":        func() string { return l.in(name) },
-	}).ParseFS(localFiles, "local/"+name+".toml")
+	t, err := template.New(filepath.Base(s.Template)).Funcs(template.FuncMap{
+		"secret": l.secret,
+		"ecKey":  l.ecKey,
+		"value":  l.value,
+		"dir":    func() string { return l.in(s.name) },
+	}).ParseFiles(filepath.Join(l.root, s.Template))
 	if err != nil {
 		return err
 	}
@@ -237,21 +245,29 @@ func (l *local) configure(name string) error {
 	return os.WriteFile(file, text.Bytes(), 0o600)
 }
 
+// value returns what a setup script told.
+func (l *local) value(name string) (string, error) {
+	if l.values[name] == "" {
+		return "", fmt.Errorf("no setup script printed %s=", name)
+	}
+	return l.values[name], nil
+}
+
 // secret returns the 32 random bytes, in base64, that go by a name.
 func (l *local) secret(name string) (string, error) {
-	if l.secrets[name] == "" {
+	if l.values[name] == "" {
 		key := make([]byte, 32)
 		rand.Read(key)
 		if err := l.keep(name, base64.StdEncoding.EncodeToString(key)); err != nil {
 			return "", err
 		}
 	}
-	return l.secrets[name], nil
+	return l.values[name], nil
 }
 
-// signingKey returns the key that ward signs its tokens with.
-func (l *local) signingKey() (string, error) {
-	if l.secrets["signing_key"] == "" {
+// ecKey returns the P-256 key, in PEM, that goes by a name.
+func (l *local) ecKey(name string) (string, error) {
+	if l.values[name] == "" {
 		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 		if err != nil {
 			return "", err
@@ -260,16 +276,16 @@ func (l *local) signingKey() (string, error) {
 		if err != nil {
 			return "", err
 		}
-		if err := l.keep("signing_key", string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}))); err != nil {
+		if err := l.keep(name, string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}))); err != nil {
 			return "", err
 		}
 	}
-	return l.secrets["signing_key"], nil
+	return l.values[name], nil
 }
 
 func (l *local) keep(name, value string) error {
-	l.secrets[name] = value
-	data, err := json.MarshalIndent(l.secrets, "", "  ")
+	l.values[name] = value
+	data, err := json.MarshalIndent(l.values, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -280,86 +296,30 @@ func (l *local) keep(name, value string) error {
 	return os.Rename(file+".new", file)
 }
 
-// demoApp makes the ward app whose users the other services serve, once.
-func (l *local) demoApp(ctx context.Context) error {
-	if app := l.secrets["app"]; app != "" && l.secrets["app_key"] != "" {
-		err := l.askWard(ctx, http.MethodGet, "/v1/apps/"+app, "", nil)
-		if err != nil {
-			return fmt.Errorf("ward does not have the app that the configurations name; if its database is new, run tug down, delete %s and start again: %w", l.dir, err)
-		}
-		return nil
-	}
-	var app struct {
-		ID string `json:"appId"`
-	}
-	if err := l.askWard(ctx, http.MethodPost, "/v1/apps", `{"name":"Demo"}`, &app); err != nil {
-		return err
-	}
-	var key struct {
-		Secret string `json:"secret"`
-	}
-	if err := l.askWard(ctx, http.MethodPost, "/v1/apps/"+app.ID+"/secretKeys", `{"readOnly":true}`, &key); err != nil {
-		return err
-	}
-	if app.ID == "" || key.Secret == "" {
-		return errors.New("ward made no app or no key for it")
-	}
-	if err := l.keep("app", app.ID); err != nil {
-		return err
-	}
-	return l.keep("app_key", key.Secret)
-}
-
-// askWard calls ward's admin API.
-func (l *local) askWard(ctx context.Context, method, path, body string, into any) error {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, method, l.ward+path, strings.NewReader(body))
-	if err != nil {
-		return err
-	}
-	token, err := l.secret("admin_token")
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("Content-Type", "application/json")
-	res, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return err
-	}
-	defer res.Body.Close()
-	text, err := io.ReadAll(io.LimitReader(res.Body, 1<<20))
-	if err != nil {
-		return err
-	}
-	if res.StatusCode != http.StatusOK {
-		return fmt.Errorf("ward: %s %s: %s: %s", method, path, res.Status, bytes.TrimSpace(text))
-	}
-	if into == nil {
-		return nil
-	}
-	return json.Unmarshal(text, into)
-}
-
 // start runs a service that was built, and returns once it says that it is
 // ready. One that runs already as it would be started now is left alone.
-func (l *local) start(ctx context.Context, name string) error {
-	if err := l.configure(name); err != nil {
-		return err
+func (l *local) start(ctx context.Context, s *service) error {
+	name := s.name
+	dockerfile := ""
+	if s.Args == nil {
+		dir, _, err := l.repo(ctx, s)
+		if err != nil {
+			return err
+		}
+		data, err := os.ReadFile(filepath.Join(dir, "Dockerfile"))
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		dockerfile = string(data)
 	}
-	dockerfile, err := os.ReadFile(filepath.Join(l.root, name, "Dockerfile"))
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
-	args, err := serviceArgs(name, string(dockerfile))
+	args, err := s.command(dockerfile, l.config(s))
 	if err != nil {
 		return err
 	}
 	if i := slices.Index(args, "-config"); i >= 0 && i+1 < len(args) {
-		args[i+1] = l.in(name, name+".toml")
+		args[i+1] = l.config(s) // an image names its own
 	}
-	hash, err := l.hash(name, args)
+	hash, err := l.hash(s, args)
 	if err != nil {
 		return err
 	}
@@ -441,13 +401,16 @@ func (l *local) start(ctx context.Context, name string) error {
 	case <-ctx.Done():
 		return errors.Join(ctx.Err(), l.stop(name))
 	}
-	return errors.Join(fmt.Errorf("%s %s; the end of %s:\n%s", name, why, l.in(name, "log"), l.tail(name)), l.stop(name))
+	return errors.Join(fmt.Errorf("it %s; the end of %s:\n%s", why, l.in(name, "log"), l.tail(name)), l.stop(name))
 }
 
-func (l *local) hash(name string, args []string) (string, error) {
+func (l *local) hash(s *service, args []string) (string, error) {
 	h := sha256.New()
-	for _, file := range []string{name, name + ".toml"} {
-		data, err := os.ReadFile(l.in(name, file))
+	for _, file := range []string{l.in(s.name, s.name), l.config(s)} {
+		data, err := os.ReadFile(file)
+		if errors.Is(err, fs.ErrNotExist) && !slices.Contains(args, file) {
+			continue // a service without a configuration
+		}
 		if err != nil {
 			return "", err
 		}
@@ -525,20 +488,17 @@ func (l *local) down(names []string) error {
 
 // ps lists the services and where they are reached.
 func (l *local) ps() error {
-	names, err := l.pick(nil)
-	if err != nil {
-		return err
+	width := 0
+	for name := range l.Services {
+		width = max(width, len(name))
 	}
-	for _, s := range localServices {
-		if !slices.Contains(names, s.name) {
-			continue
-		}
+	for _, name := range l.names() {
 		state := "stopped"
-		if p := l.running(s.name); p != nil {
+		if p := l.running(name); p != nil {
 			state = "pid " + strconv.Itoa(p.PID)
 		}
-		fmt.Fprintf(l.out, "  %-8s %-11s %s\n", s.name, state, s.address)
+		fmt.Fprintln(l.out, strings.TrimRight(fmt.Sprintf("  %-*s  %-11s %s", width, name, state, l.Services[name].Address), " "))
 	}
-	fmt.Fprintf(l.out, "Configurations and logs are in %s/<service>.\n", l.dir)
+	fmt.Fprintf(l.out, "Logs, and the configurations that tug wrote, are in %s/<service>.\n", l.dir)
 	return nil
 }

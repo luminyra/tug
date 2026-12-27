@@ -62,6 +62,12 @@ func open(ctx context.Context, dir string, fetch bool) (*workspace, error) {
 	if err != nil {
 		return nil, err
 	}
+	// A project may also be one repository.
+	if own := filepath.Join(dir, ".git"); len(gits) == 0 {
+		if _, err := os.Stat(own); err == nil {
+			gits = []string{own}
+		}
+	}
 	if len(gits) == 0 {
 		return nil, fmt.Errorf("no repositories in %s", dir)
 	}
@@ -93,22 +99,31 @@ func open(ctx context.Context, dir string, fetch bool) (*workspace, error) {
 	return w, nil
 }
 
+// findRoot returns the directory of the project: dir, or the closest one
+// around the current directory with a tug.toml or go.work, or else the
+// repository it is in.
 func findRoot(dir string) (string, error) {
-	if dir != "" {
-		return filepath.Abs(dir)
-	}
-	start, err := os.Getwd()
+	start, err := filepath.Abs(dir)
 	if err != nil {
 		return "", err
 	}
-	for dir = start; ; dir = filepath.Dir(dir) {
-		if _, err := os.Stat(filepath.Join(dir, "go.work")); err == nil {
-			return dir, nil
-		}
-		if dir == filepath.Dir(dir) {
-			return "", fmt.Errorf("no go.work in %s or above it; name the workspace with -C", start)
+	// go finds the modules of go.work by their real paths.
+	if start, err = filepath.EvalSymlinks(start); err != nil || dir != "" {
+		return start, err
+	}
+	for _, marks := range [][]string{{projectFile, "go.work"}, {".git"}} {
+		for dir = start; ; dir = filepath.Dir(dir) {
+			for _, mark := range marks {
+				if _, err := os.Stat(filepath.Join(dir, mark)); err == nil {
+					return dir, nil
+				}
+			}
+			if dir == filepath.Dir(dir) {
+				break
+			}
 		}
 	}
+	return "", fmt.Errorf("no %s, go.work or repository in %s or above it; name the project with -C", projectFile, start)
 }
 
 // readRepo returns a repository without a head if it has no origin/main.

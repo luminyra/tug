@@ -37,7 +37,7 @@ func release(ctx context.Context, w *workspace, name, version string, yes bool, 
 	tagged := version == m.latest
 	ready := true
 	if tagged {
-		if err := checkTagPushed(ctx, m, version); err != nil {
+		if err := checkTagPushed(ctx, m.repo, m.tag(version)); err != nil {
 			return err
 		}
 		fmt.Fprintf(out, "%s %s is already released; only its dependents are updated.\n", m.name(), version)
@@ -234,14 +234,14 @@ func checkChangelog(ctx context.Context, m *module, version string) error {
 }
 
 // checkTagPushed tells a released version from a tag that is only local.
-func checkTagPushed(ctx context.Context, m *module, version string) error {
-	ref := "refs/tags/" + m.tag(version)
-	found, err := output(ctx, m.repo.dir, "git", "ls-remote", "origin", ref)
+func checkTagPushed(ctx context.Context, r *repo, tag string) error {
+	ref := "refs/tags/" + tag
+	found, err := output(ctx, r.dir, "git", "ls-remote", "origin", ref)
 	if err != nil {
 		return err
 	}
 	if found == "" {
-		return fmt.Errorf("%s has the tag %s, but origin does not; push it or delete it", m.repo.dir, m.tag(version))
+		return fmt.Errorf("%s has the tag %s, but origin does not; push it or delete it", r.dir, tag)
 	}
 	return nil
 }

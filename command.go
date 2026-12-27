@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
@@ -23,6 +24,15 @@ func command(ctx context.Context, dir, name string, args ...string) *exec.Cmd {
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = 10 * time.Second
 	return cmd
+}
+
+// goWork is what GOWORK has to be to build in a project: its go.work, if any.
+func goWork(root string) string {
+	file := filepath.Join(root, "go.work")
+	if _, err := os.Stat(file); err != nil {
+		return "off"
+	}
+	return file
 }
 
 // output runs a command and returns what it wrote to standard output. Its

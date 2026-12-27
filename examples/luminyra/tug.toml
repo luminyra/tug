@@ -1,0 +1,72 @@
+# The services of the Luminyra workspace on one machine. Link it into the
+# workspace, which is no repository itself:
+#
+#	ln -s tug/examples/luminyra/tug.toml tug.toml
+#
+# The passwords here and in compose.yaml are public: for development alone.
+compose = "tug/examples/luminyra/compose.yaml"
+
+[services.ward]
+template = "tug/examples/luminyra/ward.toml"
+address = "http://localhost:18080"
+setup = "tug/examples/luminyra/demo-app.sh"
+
+[services.bell]
+template = "tug/examples/luminyra/bell.toml"
+address = "http://127.0.0.1:18081"
+after = ["ward"]
+
+[services.till]
+template = "tug/examples/luminyra/till.toml"
+address = "http://127.0.0.1:18082"
+after = ["ward"]
+
+[services.coffer]
+template = "tug/examples/luminyra/coffer.toml"
+address = "http://127.0.0.1:18083"
+after = ["ward"]
+
+[services.mast]
+template = "tug/examples/luminyra/mast.toml"
+address = "http://127.0.0.1:18084"
+after = ["ward"]
+
+[services.crate]
+template = "tug/examples/luminyra/crate.toml"
+address = "http://127.0.0.1:18085"
+after = ["ward"]
+
+[services.murmur]
+template = "tug/examples/luminyra/murmur.toml"
+address = "http://127.0.0.1:18086"
+after = ["ward"]
+
+[services.lark]
+template = "tug/examples/luminyra/lark.toml"
+address = "http://127.0.0.1:18087"
+after = ["ward"]
+
+[services.weir]
+template = "tug/examples/luminyra/weir.toml"
+address = "http://127.0.0.1:18088"
+after = ["ward"]
+
+[services.atoll]
+template = "tug/examples/luminyra/atoll.toml"
+address = "http://127.0.0.1:18089"
+after = ["ward"]
+
+[services.berth]
+template = "tug/examples/luminyra/berth.toml"
+address = "http://127.0.0.1:18090"
+after = ["ward"]
+
+[services.pier]
+template = "tug/examples/luminyra/pier.toml"
+address = "ws://127.0.0.1:18093"
+after = ["ward"]
+
+[services.quay]
+template = "tug/examples/luminyra/quay.toml"
+address = "http://<service>.localhost:18000"
+after = ["ward"]

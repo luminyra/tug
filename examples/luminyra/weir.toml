@@ -10,9 +10,9 @@ issuer = "http://localhost:18080"
 jwks = { allow_http = true }
 address = "127.0.0.1:19080"
 insecure = true
-apps = ["77617264-0000-8000-8000-636f6e736f6c", "{{app}}"]
+apps = ["77617264-0000-8000-8000-636f6e736f6c", "{{value "app"}}"]
 console_app = "77617264-0000-8000-8000-636f6e736f6c"
 admin_only_apps = ["77617264-0000-8000-8000-636f6e736f6c"]
-secret_keys = { "{{app}}" = "{{appKey}}" }
+secret_keys = { "{{value "app"}}" = "{{value "app_key"}}" }
 [ward.events]
 url = "nats://127.0.0.1:4222"

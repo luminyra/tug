@@ -4,7 +4,13 @@
 
 ### Added
 
-- `tug up` builds the services from their working copies and runs them on this machine as plain binaries, with the containers they need. `tug down` stops them and `tug ps` lists them.
+- `tug.toml` describes the services of a project: where their main packages are, how they are started, and what they need on a developer's machine. tug now works in any repository or workspace, not only in one where the service `x` is `cmd/x` of the repository `x`.
+- `tug up` builds the services of `tug.toml` from the working copy and runs them on this machine as plain binaries, with the containers they need. `tug down` stops them and `tug ps` lists them. `examples/luminyra` has the Luminyra platform.
+- `tug deploy` takes a commit of `origin/main`, by default the latest, for services that are not released, and several services at once.
+
+### Changed
+
+- `tug deploy` builds with the `go.work` of the service's repository, if it has one.
 
 ## [0.1.0] - 2026-12-27
 

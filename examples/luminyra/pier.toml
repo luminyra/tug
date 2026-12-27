@@ -3,7 +3,7 @@ tcp = "127.0.0.1:17001"
 ws = "127.0.0.1:18093"
 [auth]
 issuer = "http://localhost:18080"
-apps = ["{{app}}"]
+apps = ["{{value "app"}}"]
 jwks = { allow_http = true }
 identity = { secret = "{{secret "identity"}}" }
 [nats]

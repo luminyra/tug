@@ -14,7 +14,11 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
+	"time"
+
+	"golang.org/x/mod/semver"
 )
 
 // The scripts run on the host as root. They find their input in variables
@@ -34,57 +38,117 @@ var serviceName = regexp.MustCompile(`^[a-z][a-z0-9-]{0,30}$`)
 // plainArg is an argument that means the same to systemd as to a shell.
 var plainArg = regexp.MustCompile(`^[A-Za-z0-9_./:=-]+$`)
 
+// commitName is a commit's hash, alone or as the host names the version.
+var commitName = regexp.MustCompile(`^([0-9]{14}-)?[0-9a-f]{7,40}$`)
+
 // deployment is one version of a service on its way to a host.
 type deployment struct {
+	name    string
 	repo    *repo // with the version's commit as its head
-	version string
+	module  *module
+	pkg     string // of the service in the repository
+	version string // a tag's, or what names a commit on the host
+	tag     string // "" for a commit without one
 	host    string
 	args    []string // command line of the service
 }
 
-// deploy runs a released version of a service on a host under systemd. A
+// deploy runs a version of services on a host under systemd, one after the
+// other: a released one, or a commit of origin/main, by default its latest. A
 // version that does not stay up is replaced by the one that ran before.
-func deploy(ctx context.Context, root, name, version, host string, yes bool, out io.Writer) error {
-	d, err := newDeployment(ctx, root, name, version, host)
-	if err != nil {
-		return err
+func deploy(ctx context.Context, p *project, names []string, version, host string, yes bool, out io.Writer) error {
+	if host == "" || strings.HasPrefix(host, "-") {
+		return fmt.Errorf("%w: %q is not a host", errUsage, host)
 	}
-	text, err := d.remote(ctx, probeScript, nil)
-	if err != nil {
-		return err
+	if semver.IsValid(host) {
+		return fmt.Errorf("%w: %s is a version; name the host after it", errUsage, host)
 	}
-	state := parseState(text)
-	arch, err := d.check(state)
-	if err != nil {
-		return err
+	// All are looked at before the first is changed.
+	fetched := map[string]bool{}
+	var all []*deployment
+	for _, name := range names {
+		d, err := newDeployment(ctx, p, name, version, host, fetched)
+		if err != nil {
+			return err
+		}
+		all = append(all, d)
 	}
-	if state["current"] == version && state["active"] == "active" {
-		fmt.Fprintf(out, "%s already runs %s %s.\n", host, name, version)
+	changes := false
+	var states []map[string]string
+	for _, d := range all {
+		state, err := d.plan(ctx, out)
+		if err != nil {
+			return err
+		}
+		states = append(states, state)
+		changes = changes || state != nil
+	}
+	if !changes {
 		return nil
 	}
-
-	fmt.Fprintf(out, "Deploy %s %s to %s\n", name, version, host)
-	fmt.Fprintf(out, "  now       %s\n", orElse(state["current"], "not deployed"))
-	if state["uploaded"] == "yes" {
-		fmt.Fprintln(out, "  binary    already on the host")
-	} else {
-		fmt.Fprintf(out, "  binary    built from the tag for linux/%s\n", arch)
-	}
-	fmt.Fprintf(out, "  systemd   %s.service runs %s %s\n", name, name, strings.Join(d.args, " "))
 	if !yes {
 		fmt.Fprintln(out, "Nothing was changed. Add -yes to carry this out.")
 		return nil
 	}
-
-	if state["uploaded"] != "yes" {
-		if err := d.upload(ctx, arch, out); err != nil {
+	for i, d := range all {
+		if states[i] == nil {
+			continue
+		}
+		if err := d.carryOut(ctx, states[i], out); err != nil {
 			return err
 		}
 	}
-	fmt.Fprintf(out, "Starting %s %s\n", name, version)
-	text, err = d.remote(ctx, activateScript, nil)
+	return nil
+}
+
+// plan prints what a deployment would do, and returns the state of the host,
+// or nil if the version runs there already.
+func (d *deployment) plan(ctx context.Context, out io.Writer) (map[string]string, error) {
+	text, err := d.remote(ctx, probeScript, nil)
+	if err != nil {
+		return nil, err
+	}
+	state := parseState(text)
+	arch, err := d.check(state)
+	if err != nil {
+		return nil, err
+	}
+	if state["current"] == d.version && state["active"] == "active" {
+		fmt.Fprintf(out, "%s already runs %s %s.\n", d.host, d.name, d.version)
+		return nil, nil
+	}
+	state["arch"] = arch
+	fmt.Fprintf(out, "Deploy %s %s to %s\n", d.name, d.version, d.host)
+	if d.tag == "" {
+		subject, err := output(ctx, d.repo.dir, "git", "log", "-1", "--format=%s", d.repo.head)
+		if err != nil {
+			return nil, err
+		}
+		fmt.Fprintf(out, "  commit    %s\n", subject)
+	}
+	fmt.Fprintf(out, "  now       %s\n", orElse(state["current"], "not deployed"))
+	switch {
+	case state["uploaded"] == "yes":
+		fmt.Fprintln(out, "  binary    already on the host")
+	case d.tag == "":
+		fmt.Fprintf(out, "  binary    built from the commit for linux/%s\n", arch)
+	default:
+		fmt.Fprintf(out, "  binary    built from the tag for linux/%s\n", arch)
+	}
+	fmt.Fprintf(out, "  systemd   %s.service runs %s %s\n", d.name, d.name, strings.Join(d.args, " "))
+	return state, nil
+}
+
+func (d *deployment) carryOut(ctx context.Context, state map[string]string, out io.Writer) error {
+	if state["uploaded"] != "yes" {
+		if err := d.upload(ctx, state["arch"], out); err != nil {
+			return err
+		}
+	}
+	fmt.Fprintf(out, "Starting %s %s\n", d.name, d.version)
+	text, err := d.remote(ctx, activateScript, nil)
 	if ctx.Err() != nil {
-		return fmt.Errorf("%w; %s finishes or undoes the change by itself, run the command again to see which", err, host)
+		return fmt.Errorf("%w; %s finishes or undoes the change by itself, run the command again to see which", err, d.host)
 	}
 	if err != nil {
 		return err
@@ -100,58 +164,103 @@ func orElse(text, other string) string {
 	return text
 }
 
-func newDeployment(ctx context.Context, root, name, version, host string) (*deployment, error) {
-	if !serviceName.MatchString(name) {
-		return nil, fmt.Errorf("%w: %q is not the name of a service", errUsage, name)
-	}
-	if host == "" || strings.HasPrefix(host, "-") {
-		return nil, fmt.Errorf("%w: %q is not a host", errUsage, host)
-	}
-	dir := filepath.Join(root, name)
-	if _, err := os.Stat(filepath.Join(dir, ".git")); err != nil {
-		return nil, fmt.Errorf("%w: no repository %s in the workspace", errUsage, name)
-	}
-	r, err := readRepo(ctx, dir, true)
+func newDeployment(ctx context.Context, p *project, name, version, host string, fetched map[string]bool) (*deployment, error) {
+	s, err := p.service(name)
 	if err != nil {
 		return nil, err
 	}
-	i := slices.IndexFunc(r.modules, func(m *module) bool { return m.dir == "." })
-	if i < 0 {
-		return nil, fmt.Errorf("%s has no Go module at its root on origin/main", name)
-	}
-	if err := checkRelease(version); err != nil {
-		return nil, err
-	}
-	commit, err := output(ctx, dir, "git", "rev-parse", "--verify", "--quiet", "refs/tags/"+version+"^{commit}")
-	if err != nil {
-		return nil, fmt.Errorf("%s %s is not released; the latest version is %s", name, version, orElse(r.modules[i].latest, "none"))
-	}
-	if err := checkTagPushed(ctx, r.modules[i], version); err != nil {
-		return nil, err
-	}
-	r.head = commit
-	files, err := output(ctx, dir, "git", "ls-tree", "--name-only", commit, "cmd/"+name+"/", "Dockerfile")
+	dir, pkg, err := p.repo(ctx, s)
 	if err != nil {
 		return nil, err
 	}
-	if !strings.Contains(files, "cmd/"+name+"/") {
-		return nil, fmt.Errorf("%s %s has no command cmd/%s to run", name, version, name)
+	r, err := readRepo(ctx, dir, !fetched[dir])
+	if err != nil {
+		return nil, err
 	}
-	d := &deployment{repo: r, version: version, host: host}
+	fetched[dir] = true
+	if r.head == "" {
+		return nil, fmt.Errorf("%s has no origin/main", dir)
+	}
+	d := &deployment{name: name, repo: r, pkg: pkg, host: host}
+	if d.module = r.moduleOf(pkg); d.module == nil {
+		return nil, fmt.Errorf("%s: no Go module around %s on origin/main", name, pkg)
+	}
+	if strings.HasPrefix(version, "v") && semver.IsValid(version) {
+		err = d.atTag(ctx, version)
+	} else {
+		err = d.atCommit(ctx, version)
+	}
+	if err != nil {
+		return nil, err
+	}
+	files, err := output(ctx, dir, "git", "ls-tree", "--name-only", r.head, pkg+"/", "Dockerfile")
+	if err != nil {
+		return nil, err
+	}
+	if !strings.Contains(files, pkg+"/") {
+		return nil, fmt.Errorf("%s %s has no command %s to run", name, d.version, pkg)
+	}
 	dockerfile := ""
 	if slices.Contains(strings.Fields(files), "Dockerfile") {
-		if dockerfile, err = output(ctx, dir, "git", "show", commit+":Dockerfile"); err != nil {
+		if dockerfile, err = output(ctx, dir, "git", "show", r.head+":Dockerfile"); err != nil {
 			return nil, err
 		}
 	}
-	d.args, err = serviceArgs(name, dockerfile)
+	d.args, err = s.command(dockerfile, hostConfig(name))
 	return d, err
+}
+
+// atTag deploys a released version: the tag of the service's module, or else
+// that of the whole repository.
+func (d *deployment) atTag(ctx context.Context, version string) error {
+	if err := checkRelease(version); err != nil {
+		return err
+	}
+	for _, tag := range slices.Compact([]string{d.module.tag(version), version}) {
+		commit, err := output(ctx, d.repo.dir, "git", "rev-parse", "--verify", "--quiet", "refs/tags/"+tag+"^{commit}")
+		if err != nil {
+			continue
+		}
+		d.version, d.tag, d.repo.head = version, tag, commit
+		return checkTagPushed(ctx, d.repo, tag)
+	}
+	return fmt.Errorf("%s %s is not released; the latest version is %s", d.name, version, orElse(d.module.latest, "none"))
+}
+
+// atCommit deploys a commit of origin/main, by default the latest. Others are
+// refused: what runs on a host should be what everyone has.
+func (d *deployment) atCommit(ctx context.Context, name string) error {
+	if name != "" && name != "main" {
+		if !commitName.MatchString(name) {
+			return fmt.Errorf("%w: %q is neither a version such as v1.2.3, nor a commit, nor main", errUsage, name)
+		}
+		// The host knows a commit by its time as well.
+		hash := name[strings.LastIndex(name, "-")+1:]
+		commit, err := output(ctx, d.repo.dir, "git", "rev-parse", "--verify", "--quiet", hash+"^{commit}")
+		if err != nil {
+			return fmt.Errorf("%s has no commit %s", d.repo.dir, hash)
+		}
+		if _, err := output(ctx, d.repo.dir, "git", "merge-base", "--is-ancestor", commit, d.repo.head); err != nil {
+			return fmt.Errorf("the commit %s is not on origin/main; push it there first", hash)
+		}
+		d.repo.head = commit
+	}
+	at, err := output(ctx, d.repo.dir, "git", "log", "-1", "--format=%ct", d.repo.head)
+	if err != nil {
+		return err
+	}
+	seconds, err := strconv.ParseInt(at, 10, 64)
+	if err != nil {
+		return err
+	}
+	d.version = time.Unix(seconds, 0).UTC().Format("20060102150405") + "-" + d.repo.head[:12]
+	return nil
 }
 
 // serviceArgs returns the arguments that the image of a service, the last
 // stage of its Dockerfile, runs it with: some need a subcommand.
 func serviceArgs(name, dockerfile string) ([]string, error) {
-	args := []string{"-config", "/etc/" + name + "/" + name + ".toml"}
+	args := []string{"-config", hostConfig(name)}
 	for line := range strings.Lines(dockerfile) {
 		if list, ok := strings.CutPrefix(line, "CMD "); ok {
 			args = nil
@@ -173,6 +282,9 @@ func (d *deployment) config() string {
 	if i := slices.Index(d.args, "-config"); i >= 0 && i+1 < len(d.args) {
 		return d.args[i+1]
 	}
+	if file := hostConfig(d.name); slices.Contains(d.args, file) {
+		return file
+	}
 	return ""
 }
 
@@ -189,7 +301,7 @@ func parseState(text string) map[string]string {
 
 // check returns the architecture of a host that can take the deployment.
 func (d *deployment) check(state map[string]string) (string, error) {
-	name := d.repo.name
+	name := d.name
 	arch := map[string]string{"x86_64": "amd64", "aarch64": "arm64"}[state["machine"]]
 	switch {
 	case state["missing"] != "":
@@ -210,7 +322,11 @@ func (d *deployment) upload(ctx context.Context, arch string, out io.Writer) err
 		return err
 	}
 	defer os.RemoveAll(tmp)
-	fmt.Fprintf(out, "Building %s %s\n", d.repo.name, d.version)
+	// go finds the modules of go.work by their real paths.
+	if tmp, err = filepath.EvalSymlinks(tmp); err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "Building %s %s\n", d.name, d.version)
 	binary, err := d.build(ctx, tmp, arch)
 	if err != nil {
 		return err
@@ -237,21 +353,21 @@ func (d *deployment) upload(ctx context.Context, arch string, out io.Writer) err
 	return err
 }
 
-// build compiles the service from a clean checkout of the tag, against the
-// versions in its go.mod.
+// build compiles the service from a clean checkout, against the versions in
+// its go.mod, and the modules beside it if the repository has a go.work.
 func (d *deployment) build(ctx context.Context, tmp, arch string) (string, error) {
-	name := d.repo.name
 	src := filepath.Join(tmp, "src")
 	if err := checkout(ctx, d.repo, src); err != nil {
 		return "", err
 	}
-	// Go stamps the version of the tag it finds on the commit.
-	if _, err := output(ctx, src, "git", "tag", d.version); err != nil {
-		return "", err
+	if d.tag != "" { // Go stamps the version of the tag it finds on the commit
+		if _, err := output(ctx, src, "git", "tag", d.tag); err != nil {
+			return "", err
+		}
 	}
-	binary := filepath.Join(tmp, name)
-	cmd := command(ctx, src, "go", "build", "-trimpath", "-buildvcs=true", "-o", binary, "./cmd/"+name)
-	cmd.Env = append(cmd.Env, "CGO_ENABLED=0", "GOOS=linux", "GOARCH="+arch)
+	binary := filepath.Join(tmp, d.name)
+	cmd := command(ctx, d.module.in(src), "go", "build", "-trimpath", "-buildvcs=true", "-o", binary, "./"+strings.TrimPrefix(d.pkg, d.module.dir+"/"))
+	cmd.Env = append(cmd.Env, "CGO_ENABLED=0", "GOOS=linux", "GOARCH="+arch, "GOWORK="+goWork(src))
 	if text, err := cmd.CombinedOutput(); err != nil {
 		return "", fmt.Errorf("go build: %w\n%s", err, text)
 	}
@@ -259,7 +375,14 @@ func (d *deployment) build(ctx context.Context, tmp, arch string) (string, error
 	if err != nil {
 		return "", err
 	}
-	if info.Main.Version != d.version {
+	stamp := map[string]string{}
+	for _, setting := range info.Settings {
+		stamp[setting.Key] = setting.Value
+	}
+	if stamp["vcs.revision"] != d.repo.head || stamp["vcs.modified"] != "false" {
+		return "", fmt.Errorf("the binary says it is of %s, modified: %s, not of %s", stamp["vcs.revision"], stamp["vcs.modified"], d.repo.head)
+	}
+	if d.tag == d.module.tag(d.version) && info.Main.Version != d.version {
 		return "", fmt.Errorf("the binary calls itself %s, not %s", info.Main.Version, d.version)
 	}
 	data, err := os.ReadFile(binary)
@@ -267,7 +390,7 @@ func (d *deployment) build(ctx context.Context, tmp, arch string) (string, error
 		return "", err
 	}
 	if !bytes.Contains(data, []byte("NOTIFY_SOCKET")) {
-		return "", fmt.Errorf("%s %s cannot tell systemd when it is ready, which srv does after v0.9.0; release it with a newer srv", name, d.version)
+		return "", fmt.Errorf("%s %s cannot tell systemd when it is ready, which srv does after v0.9.0; use a newer srv", d.name, d.version)
 	}
 	return binary, nil
 }
@@ -276,7 +399,7 @@ func (d *deployment) build(ctx context.Context, tmp, arch string) (string, error
 func (d *deployment) remote(ctx context.Context, script string, stdin io.Reader) (string, error) {
 	var vars strings.Builder
 	for _, v := range [][2]string{
-		{"name", d.repo.name},
+		{"name", d.name},
 		{"version", d.version},
 		{"args", strings.Join(d.args, " ")},
 		{"config", d.config()},

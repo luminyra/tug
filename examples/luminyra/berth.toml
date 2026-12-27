@@ -1,5 +1,5 @@
 [[apps]]
-id = "{{app}}"
+id = "{{value "app"}}"
 plugins = "open"
 return_urls = ["http://localhost:3000/"]
 [auth]

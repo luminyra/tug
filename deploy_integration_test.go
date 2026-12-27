@@ -13,8 +13,8 @@ import (
 	"time"
 )
 
-// service is a program whose behavior depends on its version.
-const service = `package main
+// serviceSource is a program whose behavior depends on its version.
+const serviceSource = `package main
 
 import (
 	"flag"
@@ -81,7 +81,7 @@ func TestIntegrationDeploy(t *testing.T) {
 	for i, mode := range []string{"good", "crash", "crash later", "unready", "better"} {
 		files := map[string]string{
 			"go.mod":          "module example.test/x/svc\n\ngo 1.27\n",
-			"cmd/svc/main.go": fmt.Sprintf(service, mode),
+			"cmd/svc/main.go": fmt.Sprintf(serviceSource, mode),
 		}
 		if mode == "better" { // the others do not know its new argument
 			files["Dockerfile"] = "CMD [\"-config\", \"/etc/svc/svc.toml\", \"-loud\"]\n"
@@ -196,6 +196,15 @@ func TestIntegrationDeploy(t *testing.T) {
 	} else {
 		t.Log(got)
 	}
+
+	// Without a version, the latest commit of origin/main is deployed.
+	head := f.git(f.dir("svc"), "rev-parse", "HEAD")
+	out, err = f.run("deploy", "svc", "testhost", "-yes")
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	contains(t, out, "-"+head[:12]+" is running, after v0.5.0")
+	serves("better [-loud] hello\nenv")
 
 	host("systemctl cat ssh >/dev/null && mkdir -p /etc/other && touch /etc/other/other.toml && printf '[Service]\\nExecStart=/bin/sleep 1000\\n' > /etc/systemd/system/other.service && systemctl daemon-reload")
 	f.commit("other", map[string]string{"go.mod": "module example.test/x/other\n\ngo 1.27\n", "cmd/other/main.go": "package main\n\nfunc main() {}\n"})

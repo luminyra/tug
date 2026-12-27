@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"debug/buildinfo"
 	"errors"
 	"os"
@@ -91,7 +92,7 @@ func TestDeployRefuses(t *testing.T) {
 		{freshHost, "svc", "v0.2.0", "origin does not"},
 		{freshHost, "svc", "v0.3.0", "not released; the latest version is v0.2.0"},
 		{freshHost, "mute", "v0.1.0", "cannot tell systemd"},
-		{freshHost, "lib", "v0.1.0", "no command cmd/lib"},
+		{freshHost, "lib", "v0.1.0", "nor a directory lib/cmd/lib"},
 	} {
 		f.fakeHost(c.state)
 		if _, err := f.run("deploy", c.name, c.version, "host", "-yes"); err == nil || !strings.Contains(err.Error(), c.want) {
@@ -101,6 +102,68 @@ func TestDeployRefuses(t *testing.T) {
 	for _, args := range [][]string{{"svc", "v0.1.0"}, {"svc", "0.1.0", "host"}, {"../svc", "v0.1.0", "host"}, {"gone", "v0.1.0", "host"}, {"svc", "v0.1.0", ""}} {
 		if _, err := f.run(append([]string{"deploy"}, args...)...); !errors.Is(err, errUsage) {
 			t.Errorf("deploy %q: err = %v", args, err)
+		}
+	}
+}
+
+// Services of one repository, whose modules a go.work file joins, are deployed
+// from origin/main without a tag.
+func TestDeployCommit(t *testing.T) {
+	f := newFixture(t)
+	f.commit("shop", map[string]string{
+		projectFile:                 "[services.x-card]\npackage = \"services/cmd/card\"\nargs = [\"-c\", \"{config}\"]\n[services.x-work]\npackage = \"services/cmd/work\"\n",
+		"go.work":                   "go 1.27\n\nuse (\n\t./services\n\t./services/api\n)\n",
+		"services/go.mod":           "module example.test/x/shop/services\n\ngo 1.27\n",
+		"services/api/go.mod":       "module example.test/x/shop/services/api\n\ngo 1.27\n",
+		"services/api/api.go":       "package api\n\nconst Socket = \"NOTIFY_SOCKET\"\n",
+		"services/cmd/card/main.go": "package main\n\nimport \"example.test/x/shop/services/api\"\n\nfunc main() { println(api.Socket) }\n",
+		"services/cmd/work/main.go": "package main\n\nfunc main() { println(\"NOTIFY_SOCKET\") }\n",
+	})
+	dir := f.dir("shop")
+	first := f.git(dir, "rev-parse", "HEAD")
+	f.commit("shop", map[string]string{"README.md": "more"})
+	binary := f.fakeHost(freshHost)
+	deploy := func(args ...string) (string, error) {
+		var out bytes.Buffer
+		err := run(t.Context(), append([]string{"deploy", "-C", dir}, args...), &out)
+		return out.String(), err
+	}
+	head := f.git(dir, "rev-parse", "HEAD")
+	out, err := deploy("x-card,x-work", "host", "-yes")
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	contains(t, out, "-"+head[:12]+" to host", "commit    change", "built from the commit", "runs x-card -c /etc/x-card/x-card.toml",
+		"runs x-work -config /etc/x-work/x-work.toml", "Starting x-card", "Starting x-work")
+	if info, err := buildinfo.ReadFile(binary); err != nil || info.Path != "example.test/x/shop/services/cmd/work" {
+		t.Errorf("uploaded %v, %v", info, err)
+	}
+
+	// An older one, by its hash and by the name the host has for it.
+	out, err = deploy("x-card", first[:8], "host")
+	if err != nil {
+		t.Fatal(err)
+	}
+	contains(t, out, "-"+first[:12]+" to host", "Nothing was changed")
+	version := strings.Fields(out)[2]
+	f.fakeHost("machine=x86_64\ncurrent=" + version + "\nactive=active\nunit=loaded\nmanaged=yes\nconfig=yes\nuploaded=yes\n")
+	if out, err = deploy("x-card", version, "host", "-yes"); err != nil {
+		t.Fatal(err)
+	}
+	contains(t, out, "already runs x-card "+version)
+
+	// The tag of the repository counts for its services too.
+	f.fakeHost(freshHost)
+	f.tag("shop", "v0.1.0")
+	if out, err = deploy("x-card", "v0.1.0", "host", "-yes"); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	contains(t, out, "Starting x-card v0.1.0")
+
+	f.git(dir, "commit", "--quiet", "--allow-empty", "-m", "local")
+	for version, want := range map[string]string{"HEAD": "neither a version", "0123456789": "no commit", f.git(dir, "rev-parse", "HEAD"): "push it there first"} {
+		if _, err := deploy("x-card", version, "host"); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("deploy %s: err = %v, want %q", version, err, want)
 		}
 	}
 }

@@ -411,27 +411,6 @@ func TestUsage(t *testing.T) {
 	}
 }
 
-func TestFindRoot(t *testing.T) {
-	root, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	deep := filepath.Join(root, "a", "b")
-	if err := os.MkdirAll(deep, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Chdir(deep)
-	if dir, err := findRoot(""); err == nil {
-		t.Errorf("found %s without a go.work", dir)
-	}
-	if err := os.WriteFile(filepath.Join(root, "go.work"), nil, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if dir, err := findRoot(""); err != nil || dir != root {
-		t.Errorf("findRoot = %s, %v; want %s", dir, err, root)
-	}
-}
-
 func TestLatest(t *testing.T) {
 	tags := []string{"v0.9.0", "v0.10.0", "v0.11.0-rc.1", "v1", "latest", "sdk/v0.12.0", "sdk/usage/v3.0.0"}
 	for dir, want := range map[string]string{".": "v0.10.0", "sdk": "v0.12.0", "api": ""} {

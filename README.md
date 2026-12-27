@@ -2,7 +2,7 @@
 
 # tug
 
-tug releases Go modules that live in many repositories, and moves the modules that depend on them to the new version. It also puts the services among them on Linux hosts, as plain binaries, and runs them all on your own machine. It is one command without a configuration file, a database or a server: the dependencies come from the `go.mod` files, the versions from the git tags.
+tug takes Go services from your working copy to a server, and releases the modules they are made of. It runs all services of a project on your machine, puts them on Linux hosts as plain binaries, and moves the modules that depend on a library to its new version. It is one command without a server or a database. Versions come from the git tags and commits, dependencies from the `go.mod` files.
 
 <p align="center"><img src="https://images.luminyra.dev/luminyra/github/tug/cover.webp" alt="A tugboat tows a barge carrying two wooden crates." width="640"></p>
 
@@ -12,9 +12,58 @@ tug releases Go modules that live in many repositories, and moves the modules th
 make install
 ```
 
-tug needs Go 1.27, git, make, and [gh](https://cli.github.com), signed in; to deploy, also ssh. Run it anywhere in the workspace: the directory with a `go.work` file whose direct children are the clones. It reads `origin/main` of each and never touches a working copy, so it works beside jj.
+tug needs Go 1.27 and git; `tug up` also Docker with Compose if the project has containers, `tug deploy` ssh, and `tug release` make and [gh](https://cli.github.com), signed in.
+
+A project is one repository, or a directory whose children are the clones of many, joined by a `go.work` file. Run tug anywhere in it, or name it with `-C`. It works beside jj.
+
+A service is a program built on [srv](https://github.com/luminyra/srv) v0.10.0 or later, or any other that tells systemd when it is ready, as `sd_notify` does.
+
+## Describe the services
+
+A service `card` whose program is in `cmd/card`, or in a workspace of many repositories `card/cmd/card`, and that takes `-config <file>`, can be deployed as it is. For anything else, and for `tug up`, put a `tug.toml` at the root of the project:
+
+```toml
+compose = "deploy/compose.yaml"      # the containers that tug up starts
+
+[services.shop-card]                 # the name of its unit, user and directories on a host
+package = "services/cmd/card"        # the directory of its main package
+args = ["-config", "{config}"]       # {config} is its configuration file
+
+# For tug up alone:
+config = "deploy/card.local.toml"    # its configuration on this machine
+address = "http://127.0.0.1:8080"    # shown by tug ps
+after = ["shop-auth"]                # services that have to be ready first
+```
+
+Without `args`, a service gets those of the `CMD` in the repository's `Dockerfile`, or else `-config {config}`. Paths are relative to `tug.toml`.
+
+## Run a project on your machine
+
+```sh
+tug up                 # all services
+tug up shop-card       # this one, and those it comes after
+tug ps                 # which run, and where they are reached
+tug down               # stop them; the containers go on
+```
+
+`tug up` starts the containers, builds the services from the working copy, uncommitted changes included, and waits until each says that it is ready. For one that does not, it prints the end of its log. Run it again after a change: it restarts the services whose binary or configuration changed, and leaves the others alone. They go on when the terminal closes, but do not come back by themselves after a crash or a reboot. It works on macOS and Linux.
+
+Logs are in `.tug/<service>/log` at the root of the project. `.tug` ignores itself in git.
+
+**Configurations with secrets.** Instead of `config`, a service may have a `template`, from which tug writes `.tug/<service>/<service>.toml` once. It keeps your edits; delete the file to get a new one. Templates are Go's [text/template](https://pkg.go.dev/text/template) with
+
+- `{{secret "name"}}`, 32 random bytes in base64, the same wherever the name is used;
+- `{{ecKey "name"}}`, a P-256 private key in PEM;
+- `{{dir}}`, the service's directory in `.tug`;
+- `{{value "name"}}`, what a setup script printed.
+
+**Setup scripts.** `setup = "deploy/setup.sh"` names a script that sh runs whenever its service is ready, before those after it start. It gets every secret and value as a variable, such as `TUG_ADMIN_TOKEN` for `admin_token`, and prints new values as `name=value` lines. It has to do nothing the second time.
+
+[`examples/luminyra`](examples/luminyra) uses all of this for the thirteen services of the Luminyra platform.
 
 ## See what needs attention
+
+This and releases read `origin/main` of each repository, never a working copy.
 
 ```sh
 tug status            # fetches first
@@ -51,55 +100,36 @@ tug release resil v0.8.1 -yes
 ## Deploy a service
 
 ```sh
-tug deploy quay v0.19.0 gw1         # print the plan
-tug deploy quay v0.19.0 gw1 -yes    # carry it out
+tug deploy shop-card gw1              # print the plan for the latest commit of origin/main
+tug deploy shop-card gw1 -yes         # carry it out
+tug deploy shop-card,shop-work gw1    # several, one after the other
+tug deploy shop-card 1f0c9a2 gw1      # a certain commit
+tug deploy quay v0.19.0 gw1           # a released version
 ```
 
-`gw1` is a host that `ssh gw1` reaches as root, or as a user whose `sudo` asks for no password. It needs systemd and an x86_64 or arm64 processor, but neither Go nor Docker. Put the configuration at `/etc/quay/quay.toml` first; environment variables may go to `/etc/quay/quay.env`. tug then
+An application is deployed from `main` and needs no tags. A commit that is not on `origin/main` is refused, so that what runs on a host is what everyone has. For a tag, tug takes that of the service's module, or of the whole repository.
 
-1. builds `cmd/quay` from the tag, on your machine, against the versions in its `go.mod`, not the ones in `go.work`;
-2. uploads it to `/opt/quay/v0.19.0/quay`;
-3. writes the unit `quay.service` next to it, with the arguments that the image has in that version, and the first time creates the user `quay`;
-4. points `/opt/quay/current` to the version, which switches the binary and the unit together, and restarts the service;
-5. brings the previous version back if the service does not tell systemd within 90 seconds that it is ready, or if it exits in the 5 seconds after that.
+`gw1` is a host that `ssh gw1` reaches as root, or as a user whose `sudo` asks for no password. It needs systemd and an x86_64 or arm64 processor, but neither Go nor Docker. Put the configuration at `/etc/<service>/<service>.toml` first; environment variables may go to `/etc/<service>/<service>.env`. tug then
+
+1. builds the service from a clean checkout, on your machine, against the versions in its `go.mod`, and the modules beside it if the repository itself has a `go.work`;
+2. uploads it to `/opt/<service>/<version>/<service>`; the version of a commit is its time and hash, such as `20261227104512-1f0c9a2b3c4d`;
+3. writes the unit `<service>.service` next to it, and the first time creates the user `<service>`;
+4. points `/opt/<service>/current` to the version, which switches the binary and the unit together, and restarts the service;
+5. brings the previous version back if the service does not tell systemd within 90 seconds that it is ready, or if it exits in the 5 seconds after that. The services after it are then left as they are.
 
 [srv](https://github.com/luminyra/srv) tells systemd once every startup step, such as migrations, is done. A service released with srv v0.9.0 or older does not, and tug refuses it.
 
-Change the unit with `systemctl edit quay`, which every version keeps. A service whose migrations take long needs a higher `TimeoutStartSec` there.
+Change the unit with `systemctl edit <service>`, which every version keeps. A service whose migrations take long needs a higher `TimeoutStartSec` there.
 
-To go back, deploy the older version: its binary is still on the host. Remove old directories in `/opt/quay` when you no longer need them.
+To go back, deploy the older version: its binary is still on the host. Remove old directories in `/opt/<service>` when you no longer need them.
 
 A restart interrupts the service for as long as it takes to stop and start. And going back changes the binary, **not the database**: a version that migrated its schema leaves it migrated.
 
 `make integration` tests all of this on a disposable host in Docker.
 
-## Run everything on your machine
-
-```sh
-tug up              # all services
-tug up bell till    # these, and ward
-tug ps              # which run, and where they are reached
-tug down            # stop them; the containers go on
-```
-
-`tug up` needs Docker with Compose, for PostgreSQL, Redis, NATS, SeaweedFS and Mailpit alone. The services run as plain binaries, on macOS and Linux. tug
-
-1. starts the containers of the workspace's `compose.yaml`, and writes [that file](local/compose.yaml) if there is none;
-2. builds the services from your working copies, uncommitted changes included, against the libraries that `go.work` lists;
-3. starts ward, and makes an app named Demo in it the first time;
-4. starts the others, and waits until each says that it is ready. For one that does not, it prints the end of its log.
-
-Run it again after a change: it restarts the services whose binary or configuration changed, and leaves the others alone. They go on when the terminal closes, but do not come back by themselves after a crash or a reboot.
-
-Everything is in `.tug` in the workspace: `.tug/<service>/<service>.toml`, `.tug/<service>/log`, and `.tug/secrets.json` with the secrets that tug made, ward's `admin_token` among them. tug writes a configuration once, from [`local/`](local), and keeps your edits; delete the file to get a new one. All ports are on the loopback interface. quay, the gateway, is at `http://<service>.localhost:18000`.
-
-To start over, with empty databases: `tug down`, then `docker compose down -v`, and delete `.tug`.
-
-The services do not know the Demo app yet: bell, till, mast, crate, murmur and lark refuse its users until an operator sets the app up there. atoll gives out no sandboxes until `atoll verify` has passed. This is for development: the passwords of the containers are public, and the services call each other without TLS.
-
 ## What it leaves to you
 
 - **Releasing the dependents.** They get a commit, not a tag. Go picks the highest version that anything in a build requires, so an application gets the new version by requiring it itself.
 - **Updating `go.work`.**
-- **Images, web consoles, and the configuration and secrets of hosts.** `tug deploy` handles the Go binary only, and `tug up` starts no console.
+- **Images, web pages, and the configuration and secrets of hosts.** `tug deploy` handles the Go binary only.
 - **Major versions from v2.** Their module path changes, and so do the imports. tug does not rewrite them.

@@ -1,14 +1,15 @@
-// Command tug releases Go modules that live in many repositories, and moves
-// the modules that depend on them to the new version.
+// Command tug takes Go services from the working copy to a host, and releases
+// the modules they are made of.
 //
+//	tug up                           run a project's services on this machine
+//	tug deploy card host             print how origin/main would get to a host
+//	tug deploy ward v0.27.0 host     the same for a released version
 //	tug status                       what is behind, unreleased or without CI
 //	tug release resil v0.9.0         print what the release would do
 //	tug release resil v0.9.0 -yes    do it
-//	tug deploy ward v0.27.0 host     print how the service would get there
-//	tug up                           run the services on this machine
 //
-// It runs in a workspace: a directory with a go.work file whose direct
-// children are clones of the repositories. There is nothing to configure.
+// A project is a repository, or a directory whose children are repositories
+// that a go.work file joins. Its tug.toml, if any, describes its services.
 package main
 
 import (
@@ -20,10 +21,31 @@ import (
 	"os"
 	"os/signal"
 	"slices"
+	"strings"
 	"syscall"
 )
 
-const usage = `tug releases Go modules and updates the repositories that depend on them.
+const usage = `tug runs, deploys and releases Go services and modules.
+
+  tug up [service...]
+        Run the services of tug.toml on this machine, all of them or those
+        named, as plain binaries built from the working copy. Starts the
+        containers they need with Docker Compose. Run it again after a
+        change: only the services that changed are restarted.
+
+  tug down [service...]
+        Stop them. The containers go on.
+
+  tug ps
+        List them, and where they are reached.
+
+  tug deploy <service>[,<service>...] [version] <host> [-yes]
+        Run a service on a host, which ssh reaches as root or as a user with
+        sudo, under systemd. The version is a released one, such as v1.2.3,
+        or a commit of origin/main, by default the latest. The previous
+        version comes back if this one does not get ready and stay up.
+        Deploy an older version to go back to it. Prints the plan; -yes
+        carries it out.
 
   tug status [-offline]
         List dependencies that are behind, modules with unreleased changes,
@@ -35,25 +57,7 @@ const usage = `tug releases Go modules and updates the repositories that depend 
         Prints the plan; -yes carries it out. For a version that is already
         released, only the dependents are updated.
 
-  tug deploy <service> <version> <host> [-yes]
-        Run a released version of a service on a host, which ssh reaches as
-        root or as a user with sudo, under systemd. The previous version
-        comes back if this one does not get ready and stay up. Deploy an
-        older version to go back to it. Prints the plan; -yes carries it out.
-
-  tug up [service...]
-        Run the services on this machine, all of them or those named and
-        ward, as plain binaries built from the working copies. Starts the
-        containers they need with Docker Compose. Run it again after a
-        change: only the services that changed are restarted.
-
-  tug down [service...]
-        Stop them. The containers go on.
-
-  tug ps
-        List them, and where they are reached.
-
-All take -C <dir>, the workspace, by default found from the current directory.
+All take -C <dir>, the project, by default found from the current directory.
 `
 
 // errUsage marks mistakes in the command line, which exit with status 2.
@@ -117,21 +121,11 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 			return err
 		}
 		return release(ctx, w, names[0], names[1], *yes, *jobs, out)
-	case "deploy":
-		yes := flags.Bool("yes", false, "")
-		names, err := parse(flags, args[1:])
-		if err != nil {
-			return err
+	case "deploy", "up", "down", "ps":
+		yes := false
+		if args[0] == "deploy" {
+			flags.BoolVar(&yes, "yes", false, "")
 		}
-		if len(names) != 3 {
-			return fmt.Errorf("%w: tug deploy <service> <version> <host> [-yes]", errUsage)
-		}
-		root, err := findRoot(*dir)
-		if err != nil {
-			return err
-		}
-		return deploy(ctx, root, names[0], names[1], names[2], *yes, out)
-	case "up", "down", "ps":
 		names, err := parse(flags, args[1:])
 		if err != nil {
 			return err
@@ -140,7 +134,23 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		if err != nil {
 			return err
 		}
-		l, err := newLocal(root, out)
+		p, err := readProject(root)
+		if err != nil {
+			return err
+		}
+		if args[0] == "deploy" {
+			var services, version, host string
+			switch len(names) {
+			case 2:
+				services, host = names[0], names[1]
+			case 3:
+				services, version, host = names[0], names[1], names[2]
+			default:
+				return fmt.Errorf("%w: tug deploy <service>[,<service>...] [version] <host> [-yes]", errUsage)
+			}
+			return deploy(ctx, p, strings.Split(services, ","), version, host, yes, out)
+		}
+		l, err := newLocal(p, out)
 		if err != nil {
 			return err
 		}
