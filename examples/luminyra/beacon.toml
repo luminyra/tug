@@ -1,0 +1,17 @@
+env = "local"
+issuer = "http://localhost:18080"
+mast = "http://127.0.0.1:18084"
+[http]
+addr = "127.0.0.1:18094"
+[database]
+url = "postgres://beacon:beacon@127.0.0.1:5432/beacon?sslmode=disable"
+
+[[apps]]
+id = "{{value "app"}}"
+mast_key = "{{value "beacon_mast_key"}}"
+conversion_key = "{{secret "beacon_conversion"}}"
+# Use your own HTTPS short-link origin and approved landing pages for a real campaign.
+public_url = "https://go.example.org"
+destinations = ["https://www.example.org/"]
+events = ["landing", "download", "first_open"]
+conversions = ["activated"]

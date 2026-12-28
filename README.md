@@ -71,7 +71,7 @@ tug ps -json > "$file" && mv "$file" "$FLEET_TUG_SNAPSHOT"
 
 **Setup scripts.** `setup = "deploy/setup.sh"` names a script that sh runs whenever its service is ready, before those after it start. It gets every secret and value as a variable, such as `TUG_ADMIN_TOKEN` for `admin_token`, and prints new values as `name=value` lines. It has to do nothing the second time.
 
-[`examples/luminyra`](examples/luminyra) uses all of this for the thirteen services of the Luminyra platform.
+[`examples/luminyra`](examples/luminyra) uses all of this for the fourteen services of the Luminyra platform.
 
 ## See what needs attention
 

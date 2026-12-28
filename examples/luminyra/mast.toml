@@ -18,3 +18,8 @@ key = "{{secret "mast"}}"
 origin = "http://127.0.0.1:18080"
 [nats]
 url = "nats://127.0.0.1:4222"
+
+[[platform]]
+name = "ward"
+stream = "WARD_EVENTS"
+env = "local"

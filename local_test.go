@@ -291,6 +291,7 @@ func TestLuminyraExample(t *testing.T) {
 	f.write(filepath.Join(f.work, projectFile), f.read("examples/luminyra/tug.toml"))
 	l := f.local()
 	l.values["app"], l.values["app_key"] = "app-1", "sk_1"
+	l.values["beacon_mast_key"] = "mk_example"
 	used := map[string]string{}
 	for _, name := range l.names() {
 		if err := os.MkdirAll(l.in(name), 0o700); err != nil {

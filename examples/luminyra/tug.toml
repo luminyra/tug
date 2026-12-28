@@ -27,9 +27,17 @@ address = "http://127.0.0.1:18083"
 after = ["ward"]
 
 [services.mast]
+setup = "tug/examples/luminyra/beacon-mast.sh"
 template = "tug/examples/luminyra/mast.toml"
 address = "http://127.0.0.1:18084"
 after = ["ward"]
+
+[services.beacon]
+package = "beacon/cmd/beacon"
+args = ["-config", "{config}"]
+template = "tug/examples/luminyra/beacon.toml"
+address = "http://127.0.0.1:18094"
+after = ["mast"]
 
 [services.crate]
 template = "tug/examples/luminyra/crate.toml"

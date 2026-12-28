@@ -134,6 +134,7 @@ configs:
       CREATE ROLE ward   LOGIN PASSWORD 'ward';
       CREATE ROLE bell   LOGIN PASSWORD 'bell';
       CREATE ROLE till   LOGIN PASSWORD 'till';
+      CREATE ROLE beacon LOGIN PASSWORD 'beacon';
       CREATE ROLE mast   LOGIN PASSWORD 'mast';
       CREATE ROLE crate  LOGIN PASSWORD 'crate';
       CREATE ROLE murmur LOGIN PASSWORD 'murmur';
@@ -146,6 +147,7 @@ configs:
       CREATE DATABASE ward   OWNER ward;
       CREATE DATABASE bell   OWNER bell;
       CREATE DATABASE till   OWNER till;
+      CREATE DATABASE beacon OWNER beacon;
       CREATE DATABASE mast   OWNER mast;
       CREATE DATABASE crate  OWNER crate;
       CREATE DATABASE murmur OWNER murmur;
