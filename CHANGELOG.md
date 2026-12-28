@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-28
+
+Released as `v0.3.0`.
+
+### Added
+
+- `tug dev` syncs each worktree to its own directory on a remote host. Run commands in the matching subdirectory, open a shell, pull build artifacts and clean up stale worktrees. Set the host, base directory and extra exclusions in `[dev]` in `tug.toml`.
+- The Luminyra example runs Beacon after Mast and provisions a dedicated publish key for the demo app. Mast also receives registration events from Ward.
+
 ## [0.2.0] - 2026-12-28
 
 Released as `v0.2.0`.
