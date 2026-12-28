@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-29
+
+Released as `v0.4.0`.
+
+- Deploy prebuilt executables by their full SHA-256 digest and verify the staged artifact before activation.
+
 ## [0.3.0] - 2026-12-28
 
 Released as `v0.3.0`.
