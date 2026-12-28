@@ -45,6 +45,33 @@ func withService(t *testing.T) *fixture {
 
 const freshHost = "missing=\nmachine=x86_64\ncurrent=\nactive=inactive\nunit=not-found\nconfig=yes\n"
 
+func TestDeployStaged(t *testing.T) {
+	f := newFixture(t)
+	f.write(filepath.Join(f.work, "tug.toml"), "[services.rtc]\nargs = []\n[services.web]\nargs = ['-config', '{config}']\n[services.other]\n")
+	hash := strings.Repeat("a", 64)
+	version := "sha256-" + hash
+	f.fakeHost(freshHost + "uploaded=yes\ndigest=" + hash + "\n")
+	for _, name := range []string{"rtc", "web"} {
+		plan, err := f.run("deploy", name, version, "host", "-yes")
+		if err != nil {
+			t.Fatal(err)
+		}
+		contains(t, plan, "already on the host", "it is running")
+		if strings.Contains(plan, "-config /etc/web/web.toml") != (name == "web") || strings.Contains(plan, "/etc/rtc") {
+			t.Fatal(plan)
+		}
+	}
+	if _, err := f.run("deploy", "other", version, "host"); err == nil {
+		t.Fatal("accepted implicit arguments")
+	}
+	for _, state := range []string{"", "uploaded=yes\ndigest=bad\n", "uploaded=yes\ndigest=bad\ncurrent=" + version + "\nactive=active\n"} {
+		f.fakeHost(freshHost + state)
+		if _, err := f.run("deploy", "rtc", version, "host", "-yes"); err == nil || !strings.Contains(err.Error(), "missing or mismatched") {
+			t.Fatalf("state %q: %v", state, err)
+		}
+	}
+}
+
 func TestDeploy(t *testing.T) {
 	f := withService(t)
 	binary := f.fakeHost(freshHost)

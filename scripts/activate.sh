@@ -9,6 +9,12 @@ fail() { echo "$*" >&2 || true; exit 1; }
 cd "/opt/$name"
 exec 9>lock
 flock -n 9 || fail "another deployment of $name is running"
+case "$version" in
+	sha256-*)
+		[ -x "$version/$name" ] && printf '%s  %s\n' "${version#sha256-}" "$version/$name" | sha256sum -c --status - ||
+			fail "missing or mismatched binary for $name $version"
+		;;
+esac
 
 id "$name" >/dev/null 2>&1 ||
 	useradd --system --no-create-home --home-dir "/var/lib/$name" --shell /usr/sbin/nologin "$name"

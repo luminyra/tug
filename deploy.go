@@ -41,6 +41,9 @@ var plainArg = regexp.MustCompile(`^[A-Za-z0-9_./:=-]+$`)
 // commitName is a commit's hash, alone or as the host names the version.
 var commitName = regexp.MustCompile(`^([0-9]{14}-)?[0-9a-f]{7,40}$`)
 
+// A pre-staged executable has no implied source revision or tag.
+var artifactName = regexp.MustCompile(`^sha256-[a-f0-9]{64}$`)
+
 // deployment is one version of a service on its way to a host.
 type deployment struct {
 	name    string
@@ -119,7 +122,7 @@ func (d *deployment) plan(ctx context.Context, out io.Writer) (map[string]string
 	}
 	state["arch"] = arch
 	fmt.Fprintf(out, "Deploy %s %s to %s\n", d.name, d.version, d.host)
-	if d.tag == "" {
+	if d.repo != nil && d.tag == "" {
 		subject, err := output(ctx, d.repo.dir, "git", "log", "-1", "--format=%s", d.repo.head)
 		if err != nil {
 			return nil, err
@@ -168,6 +171,13 @@ func newDeployment(ctx context.Context, p *project, name, version, host string, 
 	s, err := p.service(name)
 	if err != nil {
 		return nil, err
+	}
+	if artifactName.MatchString(version) {
+		if s.Args == nil {
+			return nil, fmt.Errorf("%s needs explicit args in tug.toml to activate a staged binary", name)
+		}
+		args, err := s.command("", hostConfig(name))
+		return &deployment{name: name, version: version, host: host, args: args}, err
 	}
 	dir, pkg, err := p.repo(ctx, s)
 	if err != nil {
@@ -312,6 +322,8 @@ func (d *deployment) check(state map[string]string) (string, error) {
 		return "", fmt.Errorf("%s has no %s; put the configuration of %s there first", d.host, d.config(), name)
 	case state["unit"] != "not-found" && state["managed"] != "yes":
 		return "", fmt.Errorf("%s has a unit %s that tug did not write, so tug leaves it alone", d.host, name)
+	case artifactName.MatchString(d.version) && (state["uploaded"] != "yes" || state["digest"] != strings.TrimPrefix(d.version, "sha256-")):
+		return "", fmt.Errorf("%s: missing or mismatched binary /opt/%s/%s/%s", d.host, name, d.version, name)
 	}
 	return arch, nil
 }

@@ -119,7 +119,9 @@ tug deploy shop-card 1f0c9a2 gw1      # a certain commit
 tug deploy quay v0.19.0 gw1           # a released version
 ```
 
-An application is deployed from `main` and needs no tags. A commit that is not on `origin/main` is refused, so that what runs on a host is what everyone has. For a tag, tug takes that of the service's module, or of the whole repository.
+An application is deployed from `main` and needs no tags. A commit that is not on `origin/main` is refused. For a tag, tug takes that of the service's module, or of the whole repository.
+
+For a separately built executable, declare explicit `args` in tug.toml and stage a trusted, executable file at `/opt/<service>/sha256-<digest>/<service>` on the host. Use `tug deploy <service> sha256-<digest> gw1` with its full lowercase SHA-256. Tug verifies the digest during planning and again under the deployment lock. This skips source and build checks. Verify the target architecture, provenance and systemd readiness support before staging.
 
 `gw1` is a host that `ssh gw1` reaches as root, or as a user whose `sudo` asks for no password. It needs systemd and an x86_64 or arm64 processor, but neither Go nor Docker. Put the configuration at `/etc/<service>/<service>.toml` first; environment variables may go to `/etc/<service>/<service>.env`. tug then
 

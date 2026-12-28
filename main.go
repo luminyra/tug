@@ -43,7 +43,8 @@ const usage = `tug runs, deploys and releases Go services and modules.
   tug deploy <service>[,<service>...] [version] <host> [-yes]
         Run a service on a host, which ssh reaches as root or as a user with
         sudo, under systemd. The version is a released one, such as v1.2.3,
-        or a commit of origin/main, by default the latest. The previous
+        a commit of origin/main (default latest), or sha256-<hex> for a
+        pre-staged executable with explicit args in tug.toml. The previous
         version comes back if this one does not get ready and stay up.
         Deploy an older version to go back to it. Prints the plan; -yes
         carries it out.
