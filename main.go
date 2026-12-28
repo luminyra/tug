@@ -58,6 +58,12 @@ const usage = `tug runs, deploys and releases Go services and modules.
         Prints the plan; -yes carries it out. For a version that is already
         released, only the dependents are updated.
 
+  tug dev <sync|run|pull|sh|ls|gc> [flags]
+        Sync this working copy to an isolated worktree directory on a remote
+        build host (default "dev"), run builds or tests there in the matching
+        subdirectory with isolated COMPOSE_PROJECT_NAME and concurrency locks,
+        pull artifacts back, and clean stale remote worktrees.
+
 All take -C <dir>, the project, by default found from the current directory.
 `
 
@@ -93,6 +99,8 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	flags.SetOutput(io.Discard)
 	dir := flags.String("C", "", "")
 	switch args[0] {
+	case "dev":
+		return runDev(ctx, args[1:], out)
 	case "status":
 		offline := flags.Bool("offline", false, "")
 		names, err := parse(flags, args[1:])

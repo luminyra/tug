@@ -139,6 +139,28 @@ A restart interrupts the service for as long as it takes to stop and start. And 
 
 `make integration` tests all of this on a disposable host in Docker.
 
+## Develop on a remote host
+
+```sh
+tug dev sync                                        # sync this worktree to dev:/workspace/wt/<slug>
+tug dev run -- make check                           # sync and run in the matching subdirectory
+tug dev run -pull app/build/outputs/apk/debug/app-debug.apk -- mise exec -- gradle :app:assembleDebug
+tug dev sh                                          # open a shell in the remote worktree
+tug dev ls                                          # list remote worktrees and active/stale status
+tug dev gc -yes                                     # remove remote directories whose local worktree is gone
+```
+
+Each local checkout or worktree maps to its own remote directory (`<basename>-<hash>`), so parallel worktrees and agents never overwrite each other while sharing the host's build caches. `tug dev run` sets a per-worktree `COMPOSE_PROJECT_NAME`, throttles concurrent Gradle runs with `flock`, and can pull artifacts back with `-pull`.
+
+Optional defaults can be set in `tug.toml`:
+
+```toml
+[dev]
+host = "dev"              # or TUG_DEV_HOST / -host
+dir = "/workspace/wt"     # or TUG_DEV_DIR / -dir
+exclude = ["/extra/"]
+```
+
 ## What it leaves to you
 
 - **Releasing the dependents.** They get a commit, not a tag. Go picks the highest version that anything in a build requires, so an application gets the new version by requiring it itself.

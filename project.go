@@ -10,6 +10,7 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/BurntSushi/toml"
 )
@@ -21,7 +22,15 @@ const projectFile = "tug.toml"
 type project struct {
 	root     string
 	Compose  string              `toml:"compose"`
+	Dev      *devConfig          `toml:"dev"`
 	Services map[string]*service `toml:"services"`
+}
+
+// devConfig holds optional defaults for tug dev.
+type devConfig struct {
+	Host    string   `toml:"host"`
+	Dir     string   `toml:"dir"`
+	Exclude []string `toml:"exclude"`
 }
 
 // service is a program of the project. Its name is that of its unit, user
@@ -55,6 +64,14 @@ func readProject(root string) (*project, error) {
 	}
 	if unknown := meta.Undecoded(); len(unknown) > 0 {
 		return nil, fmt.Errorf("%s: unknown setting %s", file, unknown[0])
+	}
+	if p.Dev != nil {
+		if strings.HasPrefix(p.Dev.Host, "-") {
+			return nil, fmt.Errorf("%s: dev.host: %q is not a host", file, p.Dev.Host)
+		}
+		if p.Dev.Dir != "" && !strings.HasPrefix(p.Dev.Dir, "/") {
+			return nil, fmt.Errorf("%s: dev.dir: %q must be an absolute path", file, p.Dev.Dir)
+		}
 	}
 	for name, s := range p.Services {
 		s.name = name
