@@ -94,7 +94,7 @@ tug release obs/telemetry v0.10.1
 
 First add the entry to `CHANGELOG.md`, with its line ``Released as `v0.8.2`.``, and push it. Then tug
 
-1. refuses unless everything is pushed, CI passed on `origin/main`, the changelog has the version, and the version is the next patch, minor or major one;
+1. refuses unless everything is pushed, CI passed on `origin/main`, and the changelog has the version. Any canonical Go module version may be released, including prereleases and versions that skip earlier numbers;
 2. runs `make check` on a clean checkout, and `go vet` in the module in case `make check` leaves it out, then pushes the tag;
 3. waits until the module proxy serves the version;
 4. in each repository that requires an older version, runs `go get`, `go mod tidy` and the same checks, and pushes the commit to `main` if they pass.

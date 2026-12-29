@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-30
+
+Released as `v0.5.0`.
+
+- `tug release` accepts any canonical Go module version, including prereleases and versions that skip earlier numbers. Module checks no longer force the local Go toolchain, and readiness errors describe the required capability instead of a specific `srv` version.
+
 ## [0.4.0] - 2026-12-29
 
 Released as `v0.4.0`.
