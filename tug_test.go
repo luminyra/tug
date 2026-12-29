@@ -286,6 +286,16 @@ func TestReleaseRefusesLocalTag(t *testing.T) {
 	}
 }
 
+func TestCheckVersionAllowsSkippedVersion(t *testing.T) {
+	m := &module{repo: &repo{name: "lib"}, path: "example.test/lib", latest: "v0.1.0"}
+	if err := checkVersion(m, "v0.9.0"); err != nil {
+		t.Fatalf("checkVersion rejected a valid skipped version: %v", err)
+	}
+	if err := checkVersion(m, "v0.9.0-rc.1"); err != nil {
+		t.Fatalf("checkVersion rejected a valid prerelease: %v", err)
+	}
+}
+
 func TestInterrupt(t *testing.T) {
 	f := platform(t)
 	ctx, cancel := context.WithCancel(t.Context())
@@ -391,10 +401,8 @@ func TestUsage(t *testing.T) {
 		{"release", "lib", "v0.2.0", "-j", "0"},
 		{"release", "nothing", "v0.2.0"},
 		{"release", "lib", "0.2.0"},
-		{"release", "lib", "v0.2.0-rc.1"},
-		{"release", "lib", "v2.0.0"},
-		{"release", "lib", "v0.0.9"},
-		{"release", "lib", "v0.20.0"},
+		{"release", "lib", "v1"},
+		{"release", "lib", "v0.0"},
 	} {
 		if out, err := f.run(args...); !errors.Is(err, errUsage) {
 			t.Errorf("tug %v: err = %v\n%s", args, err, out)
@@ -413,9 +421,12 @@ func TestUsage(t *testing.T) {
 
 func TestLatest(t *testing.T) {
 	tags := []string{"v0.9.0", "v0.10.0", "v0.11.0-rc.1", "v1", "latest", "sdk/v0.12.0", "sdk/usage/v3.0.0"}
-	for dir, want := range map[string]string{".": "v0.10.0", "sdk": "v0.12.0", "api": ""} {
+	for dir, want := range map[string]string{".": "v0.11.0-rc.1", "sdk": "v0.12.0", "api": ""} {
 		if got := latest(dir, tags); got != want {
 			t.Errorf("latest(%s) = %q, want %q", dir, got, want)
 		}
+	}
+	if got := latest(".", []string{"v0.11.0-rc.1"}); got != "v0.11.0-rc.1" {
+		t.Errorf("latest prerelease = %q, want v0.11.0-rc.1", got)
 	}
 }

@@ -123,9 +123,9 @@ func (w *workspace) find(name string) *module {
 	return nil
 }
 
-// checkVersion accepts the latest version and the three that may follow it. A
-// published version can never be taken back, so a typo such as v0.90.0 must
-// not get through.
+// checkVersion validates the release version and its module path. Releases may
+// skip versions, for example when a module needs to catch up with a separately
+// versioned dependency.
 func checkVersion(m *module, version string) error {
 	if err := checkRelease(version); err != nil {
 		return err
@@ -133,27 +133,12 @@ func checkVersion(m *module, version string) error {
 	if err := modpath.Check(m.path, version); err != nil {
 		return fmt.Errorf("%w: %w", errUsage, err)
 	}
-	if m.latest == "" || version == m.latest {
-		return nil
-	}
-	var major, minor, patch int
-	if _, err := fmt.Sscanf(m.latest, "v%d.%d.%d", &major, &minor, &patch); err != nil {
-		return fmt.Errorf("%s: tag %s: %w", m.name(), m.latest, err)
-	}
-	next := []string{
-		fmt.Sprintf("v%d.%d.%d", major, minor, patch+1),
-		fmt.Sprintf("v%d.%d.0", major, minor+1),
-		fmt.Sprintf("v%d.0.0", major+1),
-	}
-	if !slices.Contains(next, version) {
-		return fmt.Errorf("%w: %s is at %s, so the next version is one of %s", errUsage, m.name(), m.latest, strings.Join(next, ", "))
-	}
 	return nil
 }
 
 func checkRelease(version string) error {
-	if semver.Canonical(version) != version || semver.Prerelease(version) != "" {
-		return fmt.Errorf("%w: %q is not a version such as v1.2.3", errUsage, version)
+	if semver.Canonical(version) != version {
+		return fmt.Errorf("%w: %q is not a canonical Go module version", errUsage, version)
 	}
 	return nil
 }

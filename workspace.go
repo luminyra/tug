@@ -202,7 +202,7 @@ func latest(dir string, tags []string) string {
 	highest := ""
 	for _, tag := range tags {
 		version := path.Base(tag)
-		if path.Dir(tag) == dir && semver.Canonical(version) == version && semver.Prerelease(version) == "" &&
+		if path.Dir(tag) == dir && semver.Canonical(version) == version &&
 			semver.Compare(version, highest) > 0 {
 			highest = version
 		}
