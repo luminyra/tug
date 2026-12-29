@@ -402,7 +402,7 @@ func (d *deployment) build(ctx context.Context, tmp, arch string) (string, error
 		return "", err
 	}
 	if !bytes.Contains(data, []byte("NOTIFY_SOCKET")) {
-		return "", fmt.Errorf("%s %s cannot tell systemd when it is ready, which srv does after v0.9.0; use a newer srv", d.name, d.version)
+		return "", fmt.Errorf("%s %s cannot tell systemd when it is ready; use a srv build with readiness notification support", d.name, d.version)
 	}
 	return binary, nil
 }

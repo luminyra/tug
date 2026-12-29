@@ -12,9 +12,9 @@ import (
 	"time"
 )
 
-// goEnv makes local runs build as CI does: against the versions in go.mod,
-// with the installed toolchain.
-var goEnv = []string{"GOWORK=off", "GOTOOLCHAIN=local"}
+// goEnv keeps module checks independent from an enclosing go.work file.
+// The Go command may select the toolchain declared by the module.
+var goEnv = []string{"GOWORK=off"}
 
 func command(ctx context.Context, dir, name string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, name, args...)
