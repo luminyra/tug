@@ -29,13 +29,13 @@ tug dev run -- 'bash tug/examples/luminyra/sdk/check-go.sh'
 The first script checks that the TypeScript, Swift and Kotlin clients of twelve
 services are what the shared generator of `luminyra/.github` makes of their
 contracts. Those are the protobuf definitions with the user RPC allowlist in
-`clients/rpc.json`, or `clients/openapi.json`. Review user permissions before
+`sdk/contract/rpc.json`, or `sdk/contract/openapi.json`. Review user permissions before
 adding a method to either.
 
 The [Go consumer](sdk/testdata/consumer_test.go) loads all 16 services and their
 operator clients in a temporary module with `GOWORK=off`. It replaces only the
-local SDK modules and Beacon's root module. It checks separate Till operator
-and Fleet job credentials against a loopback HTTP fixture.
+local SDK modules, including the nested Weir meter module. It checks separate
+Till operator and Fleet job credentials against a loopback HTTP fixture.
 
 ## Web SDK consumer checks
 
