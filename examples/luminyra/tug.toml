@@ -6,6 +6,14 @@
 # The passwords here and in compose.yaml are public: for development alone.
 compose = "tug/examples/luminyra/compose.yaml"
 
+[dev]
+# A module-only sync anchors patterns at the module instead of the workspace.
+exclude = [
+  ".git", ".jj", "/.fleet-deploy.*/", "/generate-avatars.command",
+  "/bin/", "/.local/", "/.local-*/", "/.next/", "/.generated/", "/out/",
+  "/sdk/swift/", "/lark/lark", "/berth/berth",
+]
+
 [services.ward]
 template = "tug/examples/luminyra/ward.toml"
 address = "http://localhost:18080"

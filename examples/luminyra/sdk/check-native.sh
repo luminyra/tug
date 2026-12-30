@@ -18,7 +18,7 @@ let names = ProcessInfo.processInfo.environment["LUMINYRA_CLIENTS"]!.split(separ
 let package = Package(
     name: "Consumer",
     platforms: [.macOS(.v13), .iOS(.v16)],
-    dependencies: names.map { .package(path: root + "/" + $0.lowercased()) },
+    dependencies: names.map { .package(path: root + "/" + $0.lowercased() + "/sdk/swift") },
     targets: [.executableTarget(name: "Consumer", dependencies: names.map {
         .product(name: "Luminyra" + $0, package: $0.lowercased())
     })]
@@ -54,14 +54,14 @@ android {
 dependencies {
     implementation("dev.luminyra.parley:voice:local")
 KOTLIN
-  echo 'includeBuild("$root/parley/clients/android") { name = "parley" }' >> settings.gradle.kts
+  echo 'includeBuild("$root/parley/sdk/kotlin") { name = "parley" }' >> settings.gradle.kts
   mkdir -p src/main/kotlin
   echo '<manifest xmlns:android="http://schemas.android.com/apk/res/android"><application/></manifest>' > src/main/AndroidManifest.xml
   echo 'package dev.luminyra.consumer' > src/main/kotlin/Consumer.kt
   echo 'val emptyPlan = dev.luminyra.parley.voice.planMeetingSubscriptions(emptyList(), "me", emptySet())' >> src/main/kotlin/Consumer.kt
   for name in "${clients[@]}"; do
     service=$(echo "$name" | tr '[:upper:]' '[:lower:]')
-    printf 'includeBuild("$root/%s/clients/android") { name = "luminyra-%s" }\n' "$service" "$service" >> settings.gradle.kts
+    printf 'includeBuild("$root/%s/sdk/kotlin") { name = "luminyra-%s" }\n' "$service" "$service" >> settings.gradle.kts
     printf '    implementation("dev.luminyra:luminyra-%s:local")\n' "$service" >> build.gradle.kts
     printf 'val %s = dev.luminyra.%s.%sClient::class\n' "$service" "$service" "$name" >> src/main/kotlin/Consumer.kt
   done

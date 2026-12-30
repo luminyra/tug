@@ -6,10 +6,10 @@ set -euo pipefail
 for service in atoll beacon bell berth coffer crate lark mast murmur till ward weir; do
   echo "Checking $service"
   for file in generate.mjs openapi.mjs runtime; do
-    diff -r "atoll/clients/typescript/tool/$file" "$service/clients/typescript/tool/$file"
+    diff -r "atoll/sdk/typescript/tool/$file" "$service/sdk/typescript/tool/$file"
   done
   (
-    cd "$service/clients/typescript"
+    cd "$service/sdk/typescript"
     npm ci --ignore-scripts --no-audit --no-fund
     node tool/generate.mjs --check
   )

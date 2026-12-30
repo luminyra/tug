@@ -55,7 +55,7 @@ var defaultDevExcludes = []string{
 	"/site/out/",
 	"/site/.next/",
 	"/site/.generated/",
-	"/parley/clients/apple/",
+	"/parley/sdk/swift/",
 	"/*/bin/",
 	"/*/.local/",
 	"/*/.local-*/",

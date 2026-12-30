@@ -5,13 +5,13 @@ dest=$(mktemp -d)
 trap 'rm -rf "$dest"' EXIT
 for service in ward pier lark till mast bell murmur crate berth atoll beacon coffer weir; do
   (
-    cd "$service/clients/typescript"
+    cd "$service/sdk/typescript"
     npm ci --no-audit --no-fund
     npm pack --silent --pack-destination "$dest"
   )
 done
-(cd "crate/sdk/web" && ../../clients/typescript/node_modules/.bin/tsc -p tsconfig.json && npm pack --silent --pack-destination "$dest")
-(cd "parley/clients/react" && pnpm install --frozen-lockfile && pnpm pack --pack-destination "$dest")
+(cd "crate/sdk/typescript/web" && ../node_modules/.bin/tsc -p tsconfig.json && npm pack --silent --pack-destination "$dest")
+(cd "parley/sdk/react" && pnpm install --frozen-lockfile && pnpm pack --pack-destination "$dest")
 cp "tug/examples/luminyra/sdk/"*.mts "$dest"
 cd "$dest"
 npm init -y >/dev/null
