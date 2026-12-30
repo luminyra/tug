@@ -26,9 +26,11 @@ tug dev run -- 'bash tug/examples/luminyra/sdk/check-contracts.sh'
 tug dev run -- 'bash tug/examples/luminyra/sdk/check-go.sh'
 ```
 
-The first script checks TypeScript, Swift and Kotlin sources against the seven
-services' user RPC allowlists and protobuf definitions. Review user permissions
-before adding a method to a service's `clients/rpc.json`.
+The first script checks that the TypeScript, Swift and Kotlin clients of twelve
+services are what the shared generator of `luminyra/.github` makes of their
+contracts. Those are the protobuf definitions with the user RPC allowlist in
+`clients/rpc.json`, or `clients/openapi.json`. Review user permissions before
+adding a method to either.
 
 The [Go consumer](sdk/testdata/consumer_test.go) loads all 16 services and their
 operator clients in a temporary module with `GOWORK=off`. It replaces only the
