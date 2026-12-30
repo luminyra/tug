@@ -13,7 +13,8 @@ fmt: ## Format Go files
 	gofmt -w .
 
 fmt-check: ## Check formatting
-	@test -z "$$(gofmt -l .)"
+	@files="$$(gofmt -l .)" || exit 1; \
+	test -z "$$files" || { echo "Run gofmt on:"; echo "$$files"; exit 1; }
 
 tidy: ## Fail if go.mod or go.sum need tidying
 	$(GO) mod tidy -diff
@@ -33,7 +34,9 @@ integration: ## Test deployments on a disposable systemd host in Docker
 
 cover: ## Run shuffled race tests and check coverage against COVER_MIN percent
 	$(GO) test -race -shuffle=on -count=1 -coverprofile=coverage.out ./...
-	@$(GO) tool cover -func=coverage.out | awk -v min="$(COVER_MIN)" '/^total:/ { print; exit ($$NF+0 < min) }'
+	@set -eu; report=$$(mktemp); trap 'rm -f "$$report"' EXIT; \
+	$(GO) tool cover -func=coverage.out > "$$report"; \
+	awk -v min="$(COVER_MIN)" '/^total:/ { print; ok = ($$NF+0 >= min) } END { exit !ok }' "$$report"
 
 check: fmt-check tidy vet fix cover ## Run the same checks as CI
 
