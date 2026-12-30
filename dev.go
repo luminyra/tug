@@ -56,8 +56,6 @@ var defaultDevExcludes = []string{
 	"/site/.next/",
 	"/site/.generated/",
 	"/parley/clients/apple/",
-	"/sail/e2e/.local*/",
-	"/sail/e2e/.state/",
 	"/*/bin/",
 	"/*/.local/",
 	"/*/.local-*/",
