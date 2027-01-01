@@ -8,6 +8,8 @@ url = "postgres://beacon:beacon@127.0.0.1:5432/beacon?sslmode=disable"
 
 [[apps]]
 id = "{{value "app"}}"
+# Keep operator sign-in on the same Ward audience as the configured app.
+admin_app = "{{value "app"}}"
 mast_key = "{{value "beacon_mast_key"}}"
 conversion_key = "{{secret "beacon_conversion"}}"
 # Use your own HTTPS short-link origin and approved landing pages for a real campaign.
